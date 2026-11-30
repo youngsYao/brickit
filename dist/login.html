@@ -1,0 +1,302 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#f7f6f2">
+  <meta name="description" content="登录 brick.it 积木创作工作室，留存你的多视角参考图、LDraw 积木模型与每一版亲手修改。">
+  <title>登录工作室 · brick.it</title>
+  <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg?v=brick-mark-1">
+  <link rel="preload" as="font" type="font/woff2" href="./assets/fonts/outfit-latin-wght-normal.woff2" crossorigin>
+  <link rel="stylesheet" href="./style.css?v=auth-1">
+  <link rel="stylesheet" href="./login.css?v=auth-1">
+</head>
+<body class="login-body">
+  <header class="login-header">
+    <a class="brand" href="./" aria-label="返回 brick.it 首页">
+      <span class="brand-artwork" aria-hidden="true">
+        <img class="brand-brick" src="./assets/brand-brick.png" alt="" width="46" height="42">
+        <img class="brand-lettering" src="./assets/brand-lettering.png" alt="" width="144" height="46">
+      </span>
+      <span class="brand-divider"></span>
+      <span class="brand-caption">积木创作工作室</span>
+    </a>
+    <a class="login-return-link" href="./">
+      <span>先看示例，稍后登录</span>
+      <img class="icon brick-ui-icon" src="./assets/brick-arrow-right.svg" alt="" aria-hidden="true" draggable="false" width="20" height="20">
+    </a>
+  </header>
+
+  <main class="login-main">
+    <div class="login-layout">
+      <section class="login-gallery" aria-labelledby="login-hero-title">
+        <div class="gallery-intro">
+          <h1 id="login-hero-title">把每一次拼搭，留作自己的藏品。</h1>
+          <p>登录工作室通行证，妥善留存你的多视角参考图、真实零件装配与每一版亲手修改。</p>
+        </div>
+
+        <div class="gallery-tabs" role="tablist" aria-label="精选积木藏品预览">
+          <button type="button" role="tab" id="showcase-tab-0" aria-selected="true" aria-controls="showcase-stage" data-showcase-index="0">颂恩楼全景</button>
+          <button type="button" role="tab" id="showcase-tab-1" aria-selected="false" aria-controls="showcase-stage" data-showcase-index="1" tabindex="-1">厦大校门</button>
+          <button type="button" role="tab" id="showcase-tab-2" aria-selected="false" aria-controls="showcase-stage" data-showcase-index="2" tabindex="-1">颂恩楼塔身</button>
+        </div>
+
+        <div class="gallery-stage" id="showcase-stage" role="tabpanel" aria-labelledby="showcase-tab-0">
+          <span class="gallery-watermark" id="showcase-watermark" aria-hidden="true">Xiamen.</span>
+          <img
+            id="showcase-image"
+            class="gallery-artwork"
+            src="./assets/songen-preview.png"
+            alt="厦大 · 颂恩楼积木模型，包含红色屋顶、浅色塔身与湖畔底座"
+            width="760"
+            height="560"
+          >
+        </div>
+
+        <div class="gallery-plinth-footer">
+          <div class="gallery-meta">
+            <div class="gallery-model-heading">
+              <h2 id="showcase-title">厦大 · 颂恩楼</h2>
+              <span class="gallery-serial" id="showcase-serial">/ 001</span>
+              <span class="gallery-pieces" id="showcase-pieces">115 颗积木</span>
+            </div>
+            <p id="showcase-caption">红瓦飞檐与芙蓉湖畔群楼，支持逐块回放搭建与自由改色。</p>
+          </div>
+          <a class="gallery-open-link" id="showcase-open-link" href="./" data-example-id="songen-example">
+            <span>在工作台中打开</span>
+            <img class="icon brick-ui-icon" src="./assets/brick-arrow-up-right.svg" alt="" aria-hidden="true" draggable="false" width="18" height="18">
+          </a>
+        </div>
+      </section>
+
+      <section class="pass-column" aria-labelledby="pass-title">
+        <div class="stationery-pass" id="stationery-pass">
+          <svg class="pass-stationery-bg" aria-hidden="true" focusable="false">
+            <use href="./assets/pass-stationery.svg#pass-sheet"></use>
+          </svg>
+
+          <div class="pass-head">
+            <div class="pass-avatar-frame" id="pass-avatar-frame" aria-hidden="true"></div>
+            <div class="pass-head-copy">
+              <h2 id="pass-title">登录积木工作室</h2>
+              <p id="pass-holder">持证创作者 · 待检录</p>
+            </div>
+          </div>
+
+          <div id="active-pass-view" class="active-pass-view" hidden>
+            <div class="stamped-card">
+              <div class="stamped-row">
+                <span>创作者称呼</span>
+                <strong id="active-pass-name"></strong>
+              </div>
+              <div class="stamped-row">
+                <span>联系邮箱</span>
+                <span id="active-pass-email"></span>
+              </div>
+            </div>
+            <p class="pass-note">当前浏览器已检录此通行证，你可以直接返回工作台继续搭建。</p>
+            <a class="button button-primary pass-submit" href="./">
+              <span>返回创作工作台</span>
+              <img class="icon brick-ui-icon button-arrow" src="./assets/brick-arrow-right.svg" alt="" aria-hidden="true" draggable="false" width="20" height="20">
+            </a>
+            <div class="active-pass-actions">
+              <button type="button" class="pass-text-action" id="switch-account-btn">切换或退出当前通行证</button>
+            </div>
+          </div>
+
+          <div id="auth-forms-shell">
+            <div class="pass-tabs" id="pass-tablist" role="tablist" aria-label="通行证检录方式">
+              <button type="button" role="tab" id="tab-signin" aria-selected="true" aria-controls="login-form">账号登录</button>
+              <button type="button" role="tab" id="tab-register" aria-selected="false" aria-controls="register-form" tabindex="-1">创建通行证</button>
+            </div>
+
+            <form id="login-form" class="pass-form" role="tabpanel" aria-labelledby="tab-signin" novalidate>
+              <label class="pass-field" for="login-account">
+                <span>邮箱或创作者代号</span>
+                <input
+                  class="pass-input"
+                  id="login-account"
+                  name="account"
+                  type="text"
+                  autocomplete="username"
+                  placeholder="name@example.com 或创作者代号"
+                  maxlength="80"
+                  spellcheck="false"
+                  required
+                >
+              </label>
+
+              <div class="pass-field">
+                <div class="pass-label-row">
+                  <label for="login-password">登录密码</label>
+                  <button type="button" class="pass-inline-link" id="open-recover-btn">忘记密码？</button>
+                </div>
+                <div class="password-wrap">
+                  <input
+                    class="pass-input"
+                    id="login-password"
+                    name="password"
+                    type="password"
+                    autocomplete="current-password"
+                    placeholder="输入登录密码"
+                    maxlength="128"
+                    required
+                  >
+                  <button type="button" class="password-toggle" data-toggle-password="login-password" aria-label="显示登录密码" aria-pressed="false">显示</button>
+                </div>
+              </div>
+
+              <div class="pass-utility-row">
+                <label class="pass-checkbox">
+                  <input type="checkbox" id="login-remember" name="remember" checked>
+                  <span>在此设备保持登录</span>
+                </label>
+                <button type="button" class="pass-inline-link" id="demo-fill-btn">填入演示账号</button>
+              </div>
+
+              <p class="pass-status" id="login-status" role="status" aria-live="polite"></p>
+
+              <button type="submit" class="button button-primary pass-submit" id="login-submit">
+                <img class="icon brick-ui-icon" src="./assets/brick-cube.svg" alt="" aria-hidden="true" draggable="false" width="20" height="20">
+                <span>进入创作工作台</span>
+                <img class="icon brick-ui-icon button-arrow" src="./assets/brick-arrow-right.svg" alt="" aria-hidden="true" draggable="false" width="20" height="20">
+              </button>
+            </form>
+
+            <form id="register-form" class="pass-form" role="tabpanel" aria-labelledby="tab-register" hidden novalidate>
+              <div class="pass-field-pair">
+                <label class="pass-field" for="register-name">
+                  <span>创作者称呼</span>
+                  <input
+                    class="pass-input"
+                    id="register-name"
+                    name="name"
+                    type="text"
+                    autocomplete="nickname"
+                    placeholder="例如：林间搭砖人"
+                    maxlength="32"
+                    required
+                  >
+                </label>
+
+                <label class="pass-field" for="register-email">
+                  <span>联系邮箱</span>
+                  <input
+                    class="pass-input"
+                    id="register-email"
+                    name="email"
+                    type="email"
+                    autocomplete="email"
+                    placeholder="name@example.com"
+                    maxlength="80"
+                    spellcheck="false"
+                    required
+                  >
+                </label>
+              </div>
+
+              <div class="pass-field">
+                <label for="register-password">设置通行证密码</label>
+                <div class="password-wrap">
+                  <input
+                    class="pass-input"
+                    id="register-password"
+                    name="password"
+                    type="password"
+                    autocomplete="new-password"
+                    placeholder="至少 8 位，建议包含字母与数字"
+                    maxlength="128"
+                    required
+                  >
+                  <button type="button" class="password-toggle" data-toggle-password="register-password" aria-label="显示设置密码" aria-pressed="false">显示</button>
+                </div>
+                <div class="stud-strength" id="password-strength" aria-live="polite">
+                  <div class="stud-strength-dots" aria-hidden="true">
+                    <span></span><span></span><span></span><span></span>
+                  </div>
+                  <span class="stud-strength-label" id="password-strength-label">输入至少 8 位字符拼稳密码锁</span>
+                </div>
+              </div>
+
+              <p class="pass-status" id="register-status" role="status" aria-live="polite"></p>
+
+              <button type="submit" class="button button-primary pass-submit" id="register-submit">
+                <img class="icon brick-ui-icon" src="./assets/brick-sparkle.svg" alt="" aria-hidden="true" draggable="false" width="20" height="20">
+                <span>领取通行证并进入</span>
+                <img class="icon brick-ui-icon button-arrow" src="./assets/brick-arrow-right.svg" alt="" aria-hidden="true" draggable="false" width="20" height="20">
+              </button>
+            </form>
+
+            <form id="recover-form" class="pass-form" hidden novalidate>
+              <p class="pass-note recover-intro">输入注册通行证时使用的邮箱，我们将向你发送密码重置指引。</p>
+              <label class="pass-field" for="recover-email">
+                <span>联系邮箱</span>
+                <input
+                  class="pass-input"
+                  id="recover-email"
+                  name="email"
+                  type="email"
+                  autocomplete="email"
+                  placeholder="name@example.com"
+                  maxlength="80"
+                  spellcheck="false"
+                  required
+                >
+              </label>
+              <p class="pass-status" id="recover-status" role="status" aria-live="polite"></p>
+              <button type="submit" class="button button-primary pass-submit" id="recover-submit">
+                <span>发送重置指引</span>
+                <img class="icon brick-ui-icon button-arrow" src="./assets/brick-arrow-right.svg" alt="" aria-hidden="true" draggable="false" width="20" height="20">
+              </button>
+              <div class="active-pass-actions">
+                <button type="button" class="pass-text-action" id="close-recover-btn">返回账号密码登录</button>
+              </div>
+            </form>
+
+            <form id="reset-confirm-form" class="pass-form" hidden novalidate>
+              <p class="pass-note recover-intro">为你的工作室通行证设置新密码，保存后原有设备会话将自动失效。</p>
+              <div class="pass-field">
+                <label for="reset-new-password">新通行证密码</label>
+                <div class="password-wrap">
+                  <input
+                    class="pass-input"
+                    id="reset-new-password"
+                    name="newPassword"
+                    type="password"
+                    autocomplete="new-password"
+                    placeholder="至少 8 位，建议包含字母与数字"
+                    maxlength="128"
+                    required
+                  >
+                  <button type="button" class="password-toggle" data-toggle-password="reset-new-password" aria-label="显示新密码" aria-pressed="false">显示</button>
+                </div>
+                <div class="stud-strength" id="reset-password-strength" aria-live="polite">
+                  <div class="stud-strength-dots" aria-hidden="true">
+                    <span></span><span></span><span></span><span></span>
+                  </div>
+                  <span class="stud-strength-label" id="reset-password-strength-label">输入至少 8 位字符拼稳密码锁</span>
+                </div>
+              </div>
+              <p class="pass-status" id="reset-confirm-status" role="status" aria-live="polite"></p>
+              <button type="submit" class="button button-primary pass-submit" id="reset-confirm-submit">
+                <span>保存新密码并进入</span>
+                <img class="icon brick-ui-icon button-arrow" src="./assets/brick-arrow-right.svg" alt="" aria-hidden="true" draggable="false" width="20" height="20">
+              </button>
+              <div class="active-pass-actions">
+                <button type="button" class="pass-text-action" id="cancel-reset-confirm-btn">返回账号密码登录</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <footer class="login-footer">
+    <span>brick.it · 积木创作工作室</span>
+    <span>本地草稿与云端作品可自由衔接 · 一块一块，创造一点不同</span>
+  </footer>
+
+  <script type="module" src="./login.js?v=auth-1"></script>
+</body>
+</html>

@@ -66,6 +66,8 @@ def main():
                 route.fulfill(status=502,json={'error':{'message':'暂时无法读取生图模型列表。'}})
             else:
                 route.fulfill(json={'models':[{'id':'gpt-image-2.6-sunburst'},{'id':'fixture-image-alternative'}]})
+        elif path == 'auth/me':
+            route.fulfill(json={'authenticated': True, 'user': {'id': 'fixture-user', 'name': 'builder', 'email': 'builder@brick.it'}, 'demoAvailable': True})
         elif path == 'generation/capabilities':
             capabilities.append(True)
             route.fulfill(json={'available': False, 'reason':'测试环境不调用生成模型。', 'limits':{'parts':{'small':80,'medium':250,'large':600},'costUsd':None,'timeoutSeconds':None}})

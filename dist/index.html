@@ -8,8 +8,8 @@
   <title>brick.it · 把灵感搭出来</title>
   <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg?v=brick-mark-1">
   <link rel="preload" as="font" type="font/woff2" href="./assets/fonts/outfit-latin-wght-normal.woff2" crossorigin>
-  <link rel="stylesheet" href="./style.css">
-  <link rel="stylesheet" href="./ai-settings.css?v=2">
+  <link rel="stylesheet" href="./style.css?v=auth-1">
+  <link rel="stylesheet" href="./ai-settings.css?v=auth-1">
   <script type="importmap">{"imports":{"three":"./assets/vendor/three.module.js"}}</script>
 </head>
 <body>
@@ -20,11 +20,12 @@
       <button type="button" class="nav-link" data-page="catalog"><img class="icon brick-ui-icon" src="./assets/brick-box.svg" data-icon="package" alt="" aria-hidden="true" draggable="false" width="24" height="24"><span>零件仓库</span></button>
       <button type="button" class="nav-link" data-page="works"><img class="icon brick-ui-icon" src="./assets/brick-folder.svg" data-icon="folder-open" alt="" aria-hidden="true" draggable="false" width="24" height="24"><span>我的作品</span></button>
     </nav>
-    <div class="header-actions"><button type="button" class="button button-ghost header-new" data-action="new" aria-label="新建创作"><img class="icon brick-ui-icon" src="./assets/brick-brush.svg" data-icon="paint-brush" alt="" aria-hidden="true" draggable="false" width="24" height="24"><span>新建创作</span></button><button type="button" class="button button-secondary" data-action="save"><img class="icon brick-ui-icon" src="./assets/brick-notebook.svg" data-icon="floppy-disk" alt="" aria-hidden="true" draggable="false" width="24" height="24"><span>保存版本</span></button>
+    <div class="header-actions"><button type="button" class="button button-ghost header-new" data-action="new" aria-label="新建创作"><img class="icon brick-ui-icon" src="./assets/brick-brush.svg" data-icon="paint-brush" alt="" aria-hidden="true" draggable="false" width="24" height="24"><span>新建创作</span></button><button type="button" class="button button-secondary header-save" data-action="save" aria-label="保存版本"><img class="icon brick-ui-icon" src="./assets/brick-notebook.svg" data-icon="floppy-disk" alt="" aria-hidden="true" draggable="false" width="24" height="24"><span>保存版本</span></button><a class="button button-ghost header-pass-link" id="header-pass-link" href="./login.html"><span>登录</span></a>
       <div class="user-settings" id="ai-settings">
         <button type="button" class="button button-ghost user-settings-button" id="user-settings-button" aria-label="用户与 AI 模型设置" aria-expanded="false" aria-controls="ai-settings-panel"><img class="icon brick-ui-icon" src="./assets/brick-user.svg" data-icon="user" alt="" aria-hidden="true" draggable="false" width="36" height="36"></button>
         <section class="ai-settings-panel" id="ai-settings-panel" aria-labelledby="ai-settings-title" hidden>
           <div class="ai-settings-heading"><div><span class="ai-settings-eyebrow">YOUR WORKSPACE</span><h2 id="ai-settings-title">AI 模型设置</h2></div><button type="button" class="button button-icon button-ghost" id="ai-settings-close" aria-label="关闭模型设置"><img class="icon brick-ui-icon" src="./assets/brick-close.svg" alt="" aria-hidden="true" width="20" height="20"></button></div>
+          <div class="studio-pass-strip" id="studio-pass-strip"><div class="studio-pass-info"><strong>访客工作台</strong><span>登录通行证以留存你的创作档案</span></div><a class="studio-pass-action" href="./login.html">去登录</a></div>
           <div class="ai-settings-tabs" role="tablist" aria-label="配置生成环节"><button type="button" role="tab" id="ai-tab-model" aria-selected="true" aria-controls="ai-settings-form">积木建模</button><button type="button" role="tab" id="ai-tab-image" aria-selected="false" aria-controls="ai-image-settings-form" tabindex="-1">参考图生成</button></div>
           <div class="ai-settings-intro"><p id="ai-settings-description">根据参考图设计积木结构并检查模型。</p><span class="ai-settings-badge" id="ai-settings-badge">待配置</span></div>
           <form id="ai-settings-form" role="tabpanel" aria-labelledby="ai-tab-model" autocomplete="off">
@@ -122,6 +123,6 @@
   </dialog>
   <dialog id="completion-dialog" class="studio-dialog completion-dialog" aria-labelledby="completion-title"><div class="dialog-heading"><span class="eyebrow">ONE BRICK AT A TIME</span><button type="button" class="button button-icon button-ghost" data-action="close-dialog" aria-label="关闭完成提示"><img class="icon brick-ui-icon" src="./assets/brick-close.svg" data-icon="x" alt="" aria-hidden="true" draggable="false" width="24" height="24"></button></div><span class="dialog-symbol"><img class="icon brick-ui-icon" src="./assets/brick-check.svg" data-icon="check" alt="" aria-hidden="true" draggable="false" width="24" height="24"></span><h2 id="completion-title">每一块，都搭到位了。</h2><p class="dialog-description">完整模型已经呈现。收藏这件作品，<br>或进入自由编辑，继续加入你的想法。</p><div class="dialog-actions"><button type="button" class="button button-secondary" data-action="favorite"><img class="icon brick-ui-icon" src="./assets/brick-heart.svg" data-icon="heart" alt="" aria-hidden="true" draggable="false" width="24" height="24">收藏模型</button><button type="button" class="button button-primary" data-mode="edit">继续自由编辑<img class="icon brick-ui-icon" src="./assets/brick-arrow-right.svg" data-icon="arrow-right" alt="" aria-hidden="true" draggable="false" width="24" height="24"></button></div></dialog>
   <div class="toast" id="toast" role="status" aria-live="polite"><img class="icon brick-ui-icon" src="./assets/brick-success.svg" data-icon="check-circle" alt="" aria-hidden="true" draggable="false" width="24" height="24"><span></span></div>
-  <script type="module" src="./app.js?v=settings-2"></script>
+  <script type="module" src="./app.js?v=auth-1"></script>
 </body>
 </html>

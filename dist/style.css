@@ -168,3 +168,113 @@
 
 /* Generated reference images stay visible while the model is assembled. */
 .generation-references{margin:0 0 22px;padding:18px 0 0;border-top:1px solid #e0e6d4}.generation-references[hidden]{display:none}.generation-reference-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:11px}.generation-reference-heading strong{font-size:12px;font-weight:500;color:#627251}.generation-reference-heading a{font-size:11px;color:#9f573f;text-underline-offset:3px}.generation-references>img{display:block;width:100%;height:auto;border-radius:5px;background:#edf1e6}.generation-references figcaption{margin-top:9px;font-size:11px;line-height:1.8;color:#7e8775}@media(max-width:760px){.generation-reference-heading a{padding:7px 0}.generation-references{padding-top:12px;margin-bottom:16px}}
+
+/* Mobile floating Liquid Glass bottom tab bar (iOS 26 style). */
+@media(max-width:760px){
+  :root{--header-height:62px;--mobile-tabbar-clearance:calc(88px + env(safe-area-inset-bottom,0px))}
+  .app-header{flex-wrap:nowrap;height:62px;gap:8px;padding:0 4%;align-items:center;align-content:center}
+  .brand,.header-actions{min-width:0;flex-shrink:0}
+  .primary-nav{
+    --nav-index:0;
+    position:fixed;
+    left:50%;
+    bottom:calc(12px + env(safe-area-inset-bottom,0px));
+    transform:translateX(-50%);
+    z-index:45;
+    order:0;
+    width:min(calc(100vw - 28px),368px);
+    height:62px;
+    margin:0;
+    padding:4px;
+    gap:0;
+    display:grid;
+    grid-template-columns:repeat(3,minmax(0,1fr));
+    align-items:stretch;
+    border-radius:999px;
+    background:linear-gradient(180deg,rgba(255,255,253,.74) 0%,rgba(244,245,238,.64) 100%);
+    backdrop-filter:blur(22px) saturate(190%);
+    -webkit-backdrop-filter:blur(22px) saturate(190%);
+    border:1px solid rgba(255,255,255,.84);
+    box-shadow:
+      0 10px 30px rgba(38,46,30,.13),
+      0 2px 8px rgba(38,46,30,.06),
+      0 0 0 .5px rgba(112,122,98,.2),
+      inset 0 1.5px 1px rgba(255,255,255,.95),
+      inset 0 -1px 1px rgba(255,255,255,.6);
+  }
+  .primary-nav::before{
+    content:"";
+    position:absolute;
+    top:4px;
+    bottom:4px;
+    left:4px;
+    width:calc((100% - 8px)/3);
+    border-radius:999px;
+    background:rgba(62,70,52,.085);
+    box-shadow:inset 0 1px .5px rgba(255,255,255,.78),0 1px 2px rgba(38,46,30,.05);
+    transform:translateX(calc(var(--nav-index,0)*100%));
+    transition:transform .3s cubic-bezier(.22,1,.36,1);
+    pointer-events:none;
+    z-index:0;
+  }
+  .primary-nav>.nav-link{
+    position:relative;
+    z-index:1;
+    flex-direction:column;
+    justify-content:center;
+    align-items:center;
+    gap:3px;
+    height:100%;
+    padding:4px 6px;
+    border-radius:999px;
+    font-size:11px;
+    line-height:1.15;
+    font-weight:500;
+    color:#4c5543;
+    transition:color .2s cubic-bezier(.22,1,.36,1),transform .18s cubic-bezier(.22,1,.36,1);
+  }
+  .primary-nav>.nav-link>.brick-ui-icon{
+    width:22px;
+    height:22px;
+    transition:transform .22s cubic-bezier(.22,1,.36,1);
+  }
+  .primary-nav>.nav-link.active,
+  .primary-nav>.nav-link[aria-current=page]{
+    color:var(--accent-dark);
+    font-weight:600;
+  }
+  .primary-nav>.nav-link.active>.brick-ui-icon,
+  .primary-nav>.nav-link[aria-current=page]>.brick-ui-icon{
+    transform:translateY(-.5px) scale(1.06);
+  }
+  .primary-nav>.nav-link.active:after,
+  .primary-nav>.nav-link[aria-current=page]:after{
+    display:none;
+    content:none;
+  }
+  .app-footer{
+    height:auto;
+    min-height:calc(46px + var(--mobile-tabbar-clearance));
+    padding-top:14px;
+    padding-bottom:var(--mobile-tabbar-clearance);
+    align-items:flex-start;
+  }
+  .toast{
+    bottom:calc(84px + env(safe-area-inset-bottom,0px));
+  }
+}
+@media(max-width:520px){
+  .app-header{padding:0 12px;gap:6px}
+  .header-actions{gap:4px}
+  .header-actions>[data-action="save"]>span{display:none}
+  .header-actions>[data-action="save"]{padding:0;width:32px;min-height:32px}
+}
+@media(max-width:360px){
+  .brand-artwork{gap:8px}
+  .brand-brick{width:28px;height:26px}
+  .brand-lettering{width:92px;height:30px}
+  .header-new,.header-actions>[data-action="save"]{width:28px;min-height:28px}
+  .primary-nav{width:calc(100vw - 20px);height:58px}
+  .primary-nav>.nav-link{font-size:10px}
+  .primary-nav>.nav-link>.brick-ui-icon{width:20px;height:20px}
+}

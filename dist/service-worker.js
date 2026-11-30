@@ -1,9 +1,9 @@
 const CACHE_PREFIX = 'brick-it-shell-';
-const CACHE_NAME = `${CACHE_PREFIX}1`;
+const CACHE_NAME = `${CACHE_PREFIX}4`;
 const scope = new URL(self.registration.scope);
 const shell = new URL('index.html', scope).href;
 const assetUrls = [
-  'index.html', 'style.css', 'ai-settings.css?v=2', 'app.js?v=settings-2', 'ai-settings.js?v=2',
+  'index.html', 'style.css?v=auth-1', 'ai-settings.css?v=auth-1', 'app.js?v=auth-1', 'ai-settings.js?v=auth-1', 'account-state.js',
   'ui-art.js', 'icons.js', 'generation.js', 'data.js', 'works.js', 'project-storage.js',
   'parts-catalog.js', 'model.js', 'ldraw-preview.js', 'examples/songen.js', 'examples/generated.js',
   'assets/fonts/outfit-latin-wght-normal.woff2',
@@ -14,6 +14,7 @@ const assetUrls = [
 const corePaths = new Set(assetUrls.map(url => new URL(url).pathname));
 
 self.addEventListener('install', event => {
+  self.skipWaiting();
   event.waitUntil(caches.open(CACHE_NAME).then(cache => cache.addAll(assetUrls.map(url => new Request(url, { cache: 'reload' })))));
 });
 

@@ -13,7 +13,12 @@ export async function aiSettingsRequest(path, input, {signal} = {}) {
     throw new Error('暂时无法连接本地服务，请稍后重试。');
   }
   const body = await response.json().catch(()=>null);
-  if(!response.ok) throw new Error(body?.error?.message || '设置暂时无法完成，请稍后重试。');
+  if(!response.ok) {
+    const err = new Error(body?.error?.message || '设置暂时无法完成，请稍后重试。');
+    err.code = body?.error?.code || `HTTP_${response.status}`;
+    err.status = response.status;
+    throw err;
+  }
   if(!body || typeof body !== 'object') throw new Error('服务返回的数据无法识别。');
   return body;
 }
@@ -42,7 +47,8 @@ export function initializeAiSettings({onSaved = ()=>{}} = {}) {
   }
   function updateBadge() {
     const current=profiles[active];
-    badge.textContent=current.ready?'已配置':'待配置';badge.dataset.ready=String(current.ready);
+    badge.textContent=current.authRequired?'需登录':current.ready?'已配置':'待配置';
+    badge.dataset.ready=String(!current.authRequired&&current.ready);
   }
   function selectTab(index, {focus=false}={}) {
     active=index;
@@ -56,15 +62,25 @@ export function initializeAiSettings({onSaved = ()=>{}} = {}) {
     const form=panel.querySelector(selector), url=form.elements.baseUrl, key=form.elements.apiKey, model=form.elements.model;
     const refresh=form.querySelector('#'+stem+'-models-refresh'), save=form.querySelector('#'+stem+'-settings-save');
     const status=form.querySelector('#'+stem+'-settings-status');
-    let loaded=false, loading=false, fetching=false, saving=false, hasApiKey=false, savedModel='', listValid=false;
+    let loaded=false, loading=false, fetching=false, saving=false, hasApiKey=false, savedModel='', listValid=false, authRequired=false;
     let modelsController=null;
     function message(text, type='') {status.textContent=text;status.dataset.type=type;}
     function controls() {
-      url.disabled=loading||saving;key.disabled=loading||saving;
-      model.disabled=loading||saving||fetching||!listValid;
-      refresh.disabled=loading||saving||fetching||!url.value.trim()||(!key.value.trim()&&!hasApiKey);
-      save.disabled=loading||saving||fetching||!listValid||!model.value;
+      url.disabled=loading||saving||authRequired;key.disabled=loading||saving||authRequired;
+      model.disabled=loading||saving||fetching||!listValid||authRequired;
+      refresh.disabled=loading||saving||fetching||authRequired||!url.value.trim()||(!key.value.trim()&&!hasApiKey);
+      save.disabled=loading||saving||fetching||authRequired||!listValid||!model.value;
       form.setAttribute('aria-busy',String(loading||saving||fetching));
+    }
+    function reset() {
+      modelsController?.abort();modelsController=null;
+      loaded=false;loading=false;fetching=false;saving=false;hasApiKey=false;savedModel='';listValid=false;authRequired=false;
+      url.value='';key.value='';
+      key.placeholder=apiPrefix?'输入生图 API Key':'输入 API Key';
+      model.replaceChildren(new Option('先获取可用模型',''));
+      refresh.textContent='获取模型';
+      message(apiPrefix?'填写生图地址和密钥，获取可用模型。':'填写服务地址和密钥，获取可用模型。');
+      controls();
     }
     function clearModels() {
       modelsController?.abort();modelsController=null;fetching=false;listValid=false;
@@ -96,7 +112,7 @@ export function initializeAiSettings({onSaved = ()=>{}} = {}) {
     }
     async function load() {
       if(loaded||loading) return;
-      loading=true;controls();message('正在读取设置…');
+      loading=true;authRequired=false;controls();message('正在读取设置…');
       try {
         const current=await aiSettingsRequest(apiPrefix+'settings');
         url.value=current.baseUrl||'';hasApiKey=!!current.hasApiKey;savedModel=current.model||'';
@@ -104,7 +120,14 @@ export function initializeAiSettings({onSaved = ()=>{}} = {}) {
         // Preserve the current model if the provider cannot list models right now.
         model.replaceChildren(new Option(savedModel||'先获取可用模型',savedModel));listValid=!!savedModel;
         loaded=true;updateBadge();
-      } catch(error) {message(error.message,'error');}
+      } catch(error) {
+        if(error.status===401||error.code==='AUTH_REQUIRED') {
+          authRequired=true;updateBadge();
+          message('请先登录工作室通行证，再配置个人专属 AI 模型。');
+        } else {
+          message(error.message,'error');
+        }
+      }
       finally {loading=false;controls();positionPanel();}
       if(loaded) {
         if(url.value&&hasApiKey) await loadModels();
@@ -128,7 +151,7 @@ export function initializeAiSettings({onSaved = ()=>{}} = {}) {
       finally {saving=false;save.textContent='保存设置';controls();}
     });
     controls();
-    return {form,load,get ready(){return !!savedModel&&hasApiKey},get saving(){return saving}};
+    return {form,load,reset,get ready(){return !!savedModel&&hasApiKey},get authRequired(){return authRequired},get saving(){return saving}};
   }
   function open() {
     clearTimeout(leaveTimer);clearTimeout(hoverTimer);
@@ -173,4 +196,10 @@ export function initializeAiSettings({onSaved = ()=>{}} = {}) {
   },true);
   window.addEventListener('resize',positionPanel);
   window.visualViewport?.addEventListener('resize',positionPanel);
+  return {
+    reset() {
+      profiles.forEach(profile=>profile.reset());
+      updateBadge();
+    },
+  };
 }

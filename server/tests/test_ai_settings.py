@@ -1,25 +1,22 @@
-"""Model discovery, durable private settings and live generation handoff."""
+"""Per-user model discovery, encrypted private settings and live generation handoff."""
 
 import asyncio
 import base64
 import io
-import json
 import os
 import stat
 from dataclasses import replace
 
 import httpx
 import pytest
-from dotenv import dotenv_values
 from fastapi.testclient import TestClient
 from PIL import Image
 
 from server.ai_settings import normalize_base_url
 from server.app import create_app
+from server.auth_store import AuthStoreError
 from server.config import Settings
 from server.jobs import JobManager
-
-NAMES = ("OPENAI_API_KEY", "OPENAI_BASE_URL", "OPENAI_API_BASE", "BRICKWRIGHT_GENERATION_MODEL")
 
 
 @pytest.fixture
@@ -31,9 +28,11 @@ def configured(tmp_path, monkeypatch):
     env_path = tmp_path / ".env"
     env_path.write_text("# Keep generation controls\nBRICK_IT_MAX_COST=0\nBRICK_IT_JOB_TIMEOUT=0\nBRICK_IT_REQUEST_TIMEOUT=0\nBRICK_IT_MAX_CRITIQUE_ROUNDS=1\nOPENAI_STREAM=true\n" + "".join(f"{key}={value}\n" for key, value in values.items()))
     settings = Settings(records_dir=tmp_path / "records", model="openai/old-model", max_cost=None,
-                        timeout=None, request_timeout=None, openai_stream=True)
+                        timeout=None, request_timeout=None, openai_stream=True, demo_account_enabled=False)
     app = create_app(settings, env_path=env_path)
     with TestClient(app, base_url="http://localhost:4173") as client:
+        reg = client.post("/api/auth/register", json={"name": "StudioMaker", "email": "maker@example.com", "password": "password123"})
+        assert reg.status_code == 201
         yield client, app, env_path
 
 
@@ -45,10 +44,10 @@ def mock_models(monkeypatch, handler):
 def test_get_settings_never_returns_secret(configured):
     client, _, _ = configured
     response = client.get("/api/ai/settings")
-    assert response.json() == {"baseUrl": "https://old.example/v1", "model": "old-model", "hasApiKey": True}
+    assert response.json() == {"baseUrl": "https://old.example/v1", "model": "old-model", "hasApiKey": True, "source": "default"}
     assert "private-old-token" not in response.text
     assert response.headers["cache-control"] == "no-store"
-    for path in ("/", "/ai-settings.css?v=2", "/ai-settings.js?v=2"):
+    for path in ("/", "/ai-settings.css?v=auth-1", "/ai-settings.js?v=auth-1"):
         response = client.get(path)
         assert response.status_code == 200
         assert response.headers["cache-control"] == "no-cache"
@@ -67,26 +66,35 @@ def test_normalize_proxy_urls(given, expected):
 
 def test_models_fetches_ids_from_url_and_reuses_stored_key(configured, monkeypatch):
     client, _, _ = configured
+
     def handler(request):
-        assert str(request.url) == "https://proxy.example/api/v1/models"
+        assert str(request.url) == "https://old.example/v1/models"
         assert request.headers["authorization"] == "Bearer private-old-token"
         return httpx.Response(200, json={"data": [{"id": "gpt-6-astra"}, {"id": "alpha"}, {"id": "gpt-6-astra"}, {"id": "bad id"}, {}]})
+
     mock_models(monkeypatch, handler)
-    response = client.post("/api/ai/models", json={"baseUrl": "https://proxy.example/api/", "apiKey": ""})
-    assert response.json() == {"baseUrl": "https://proxy.example/api/v1", "models": [{"id": "alpha"}, {"id": "gpt-6-astra"}]}
+    response = client.post("/api/ai/models", json={"baseUrl": "https://old.example", "apiKey": ""})
+    assert response.json() == {"baseUrl": "https://old.example/v1", "models": [{"id": "alpha"}, {"id": "gpt-6-astra"}]}
     assert "private-old-token" not in response.text
+
+    # Probing an unrelated host without a personal key is refused to protect the server .env secret.
+    blocked = client.post("/api/ai/models", json={"baseUrl": "https://proxy.example/api/", "apiKey": ""})
+    assert blocked.status_code == 422 and blocked.json()["error"]["code"] == "API_KEY_REQUIRED"
 
 
 def test_models_uses_unsaved_credentials_without_saving_them(configured, monkeypatch):
     client, _, env_path = configured
     before = env_path.read_text()
+
     def handler(request):
         assert request.headers["authorization"] == "Bearer private-new-token"
         return httpx.Response(200, json={"data": [{"id": "available"}]})
+
     mock_models(monkeypatch, handler)
     assert client.post("/api/ai/models", json={"baseUrl": "https://new.example", "apiKey": "private-new-token"}).status_code == 200
     assert env_path.read_text() == before
     assert os.environ["OPENAI_API_KEY"] == "private-old-token"
+    assert client.get("/api/ai/settings").json()["source"] == "default"
 
 
 @pytest.mark.parametrize(("status", "body", "code"), [
@@ -99,74 +107,82 @@ def test_models_uses_unsaved_credentials_without_saving_them(configured, monkeyp
 def test_model_failures_are_safe(configured, monkeypatch, status, body, code):
     client, _, _ = configured
     mock_models(monkeypatch, lambda request: httpx.Response(status, json=body, headers={"location": "https://elsewhere.example"}))
-    response = client.post("/api/ai/models", json={"baseUrl": "https://new.example"})
+    response = client.post("/api/ai/models", json={"baseUrl": "https://old.example"})
     assert response.json()["error"]["code"] == code
     assert "private-old-token" not in response.text
 
 
 def test_connection_failure_and_missing_key_are_safe(configured, monkeypatch):
     client, _, _ = configured
+
     def failed(request):
         raise httpx.ConnectError("private-old-token")
+
     mock_models(monkeypatch, failed)
-    response = client.post("/api/ai/models", json={"baseUrl": "https://new.example"})
+    response = client.post("/api/ai/models", json={"baseUrl": "https://old.example"})
     assert response.json()["error"]["code"] == "MODEL_CONNECTION_FAILED"
     assert "private-old-token" not in response.text
     monkeypatch.delenv("OPENAI_API_KEY")
-    assert client.post("/api/ai/models", json={"baseUrl": "https://new.example"}).json()["error"]["code"] == "API_KEY_REQUIRED"
+    assert client.post("/api/ai/models", json={"baseUrl": "https://old.example"}).json()["error"]["code"] == "API_KEY_REQUIRED"
 
 
 def test_save_is_private_durable_and_immediate_without_changing_limits(configured, monkeypatch):
     client, app, env_path = configured
+    before = env_path.read_text()
     response = client.post("/api/ai/settings", json={"baseUrl": "https://new.example/api/", "apiKey": "private-new-token", "model": "gpt-6-astra"})
     assert response.status_code == 200
-    assert response.json() == {"baseUrl": "https://new.example/api/v1", "model": "gpt-6-astra", "hasApiKey": True}
+    assert response.json() == {"baseUrl": "https://new.example/api/v1", "model": "gpt-6-astra", "hasApiKey": True, "source": "user"}
     assert "private-new-token" not in response.text
-    saved = dotenv_values(env_path)
-    assert saved["OPENAI_API_KEY"] == "private-new-token"
-    assert saved["OPENAI_BASE_URL"] == saved["OPENAI_API_BASE"] == "https://new.example/api/v1"
-    assert saved["BRICKWRIGHT_GENERATION_MODEL"] == "openai/gpt-6-astra"
-    assert saved["BRICK_IT_MAX_COST"] == saved["BRICK_IT_JOB_TIMEOUT"] == saved["BRICK_IT_REQUEST_TIMEOUT"] == "0"
-    assert saved["BRICK_IT_MAX_CRITIQUE_ROUNDS"] == "1"
-    assert saved["OPENAI_STREAM"] == "true"
-    assert env_path.read_text().startswith("# Keep generation controls")
-    assert stat.S_IMODE(env_path.stat().st_mode) == 0o600
-    assert app.state.jobs.settings == replace(app.state.jobs.settings, model="openai/gpt-6-astra", max_cost=None, timeout=None, request_timeout=None)
-    assert os.environ["OPENAI_API_KEY"] == "private-new-token"
-    monkeypatch.setattr(Settings, "capabilities", lambda self: {"available": self.model == "openai/gpt-6-astra", "reason": ""})
-    assert client.get("/ready").status_code == 200
+    # Saving per-user settings must never mutate global .env or server process environment.
+    assert env_path.read_text() == before
+    assert os.environ["OPENAI_API_KEY"] == "private-old-token"
+    db_path = app.state.jobs.settings.records_dir / "auth.sqlite3"
+    assert stat.S_IMODE(db_path.stat().st_mode) == 0o600
+    assert b"private-new-token" not in db_path.read_bytes()
+    monkeypatch.setattr(Settings, "capabilities_with_keys", lambda self, **kw: {"available": self.model == "openai/gpt-6-astra", "reason": ""})
     assert client.get("/api/generation/capabilities").json()["available"] is True
 
 
-def test_saved_settings_are_read_after_restart(configured, monkeypatch):
-    client, _, env_path = configured
-    client.post("/api/ai/settings", json={"baseUrl": "https://new.example", "model": "new-model"})
-    for name in NAMES:
-        monkeypatch.delenv(name, raising=False)
-    import server.config as config
-    monkeypatch.setattr(config, "ROOT", env_path.parent)
-    restarted = Settings.from_env()
-    assert restarted.model == "openai/new-model"
-    assert os.environ["OPENAI_BASE_URL"] == "https://new.example/v1"
-    assert os.environ["OPENAI_API_KEY"] == "private-old-token"
-    assert restarted.timeout is None and restarted.request_timeout is None and restarted.max_cost is None
+def test_saved_settings_are_read_after_restart(configured):
+    client, app, env_path = configured
+    settings = app.state.jobs.settings
+    assert client.post("/api/ai/settings", json={"baseUrl": "https://new.example", "apiKey": "persisted-user-key", "model": "new-model"}).status_code == 200
+    token = client.cookies.get("brickit_session")
+
+    restarted_app = create_app(settings, env_path=env_path)
+    with TestClient(restarted_app, base_url="http://localhost:4173") as restarted_client:
+        restarted_client.cookies.set("brickit_session", token)
+        data = restarted_client.get("/api/ai/settings").json()
+        assert data == {"baseUrl": "https://new.example/v1", "model": "new-model", "hasApiKey": True, "source": "user"}
+        user = restarted_client.get("/api/auth/me").json()["user"]
+        eff, worker_env, has_key, _ = restarted_app.state.ai_settings.effective_runtime(user["id"])
+        assert eff.model == "openai/new-model"
+        assert worker_env["OPENAI_BASE_URL"] == "https://new.example/v1"
+        assert worker_env["OPENAI_API_KEY"] == "persisted-user-key"
+        assert has_key is True
 
 
 def test_blank_key_preserves_saved_key(configured):
-    client, _, env_path = configured
-    response = client.post("/api/ai/settings", json={"baseUrl": "https://new.example", "apiKey": "", "model": "new-model"})
+    client, app, _ = configured
+    assert client.post("/api/ai/settings", json={"baseUrl": "https://first.example", "apiKey": "first-personal-key", "model": "first-model"}).status_code == 200
+    response = client.post("/api/ai/settings", json={"baseUrl": "https://second.example", "apiKey": "", "model": "second-model"})
     assert response.status_code == 200
-    assert dotenv_values(env_path)["OPENAI_API_KEY"] == "private-old-token"
+    user = client.get("/api/auth/me").json()["user"]
+    _, worker_env, _, _ = app.state.ai_settings.effective_runtime(user["id"])
+    assert worker_env["OPENAI_API_KEY"] == "first-personal-key"
 
 
 def test_save_refuses_active_generation_then_next_job_uses_new_model(configured, monkeypatch):
     client, app, env_path = configured
     before = env_path.read_text()
-    monkeypatch.setattr(Settings, "capabilities", lambda self: {"available": True, "reason": ""})
+    monkeypatch.setattr(Settings, "capabilities_with_keys", lambda self, **kw: {"available": True, "reason": ""})
     used_models = []
+
     async def wait_for_cancel(self, job_id):
-        used_models.append((self.settings.model, os.environ["OPENAI_BASE_URL"], os.environ["OPENAI_API_KEY"]))
+        eff, worker_env = self._job_runtime.get(job_id, (self.settings, os.environ))
+        used_models.append((eff.model, worker_env["OPENAI_BASE_URL"], worker_env["OPENAI_API_KEY"]))
         await asyncio.Event().wait()
+
     monkeypatch.setattr(JobManager, "_run", wait_for_cancel)
     image = io.BytesIO()
     Image.new("RGB", (16, 16)).save(image, "PNG")
@@ -203,14 +219,16 @@ def test_cross_site_cannot_discover_or_save_models(configured):
 
 def test_failed_persistence_does_not_change_live_configuration(configured, monkeypatch):
     client, app, _ = configured
-    def fail(values):
-        raise PermissionError("private-new-token")
-    monkeypatch.setattr(app.state.ai_settings, "_persist", fail)
+
+    def fail(*args, **kwargs):
+        raise AuthStoreError("private-new-token")
+
+    monkeypatch.setattr(app.state.auth_store, "save_user_ai_settings", fail)
     response = client.post("/api/ai/settings", json={"baseUrl": "https://new.example", "apiKey": "private-new-token", "model": "new-model"})
     assert response.status_code == 503
     assert "private-new-token" not in response.text
     assert os.environ["OPENAI_API_KEY"] == "private-old-token"
-    assert app.state.jobs.settings.model == "openai/old-model"
+    assert client.get("/api/ai/settings").json()["model"] == "old-model"
 
 
 @pytest.fixture
@@ -230,7 +248,7 @@ def image_configured(configured, monkeypatch):
 def test_image_settings_and_discovery_use_independent_private_key(image_configured, monkeypatch):
     client, _, env_path = image_configured
     public = client.get("/api/ai/image/settings")
-    assert public.json() == {"baseUrl": "https://images.example/v1", "model": "gpt-image-2.6-sunburst", "hasApiKey": True}
+    assert public.json() == {"baseUrl": "https://images.example/v1", "model": "gpt-image-2.6-sunburst", "hasApiKey": True, "source": "default"}
     assert "private-image-token" not in public.text and "private-old-token" not in public.text
     assert public.headers["cache-control"] == "no-store"
     before = env_path.read_text()
@@ -252,40 +270,41 @@ def test_image_settings_and_discovery_use_independent_private_key(image_configur
 
 def test_image_save_updates_next_worker_without_changing_builder_or_limits(image_configured):
     client, app, env_path = image_configured
-    settings = app.state.jobs.settings
-    before = dotenv_values(env_path)
+    before = env_path.read_text()
     result = client.post("/api/ai/image/settings", json={"baseUrl": "https://new-images.example/api/", "apiKey": "private-new-image-token", "model": "other-image-model"})
     assert result.status_code == 200
-    assert result.json() == {"baseUrl": "https://new-images.example/api/v1", "model": "other-image-model", "hasApiKey": True}
+    assert result.json() == {"baseUrl": "https://new-images.example/api/v1", "model": "other-image-model", "hasApiKey": True, "source": "user"}
     assert "private-new-image-token" not in result.text
-    saved = dotenv_values(env_path)
-    assert saved["BRICK_IT_IMAGE_MODEL"] == "other-image-model"
-    assert saved["BRICK_IT_IMAGE_API_BASE"] == "https://new-images.example/api/v1"
-    assert saved["BRICK_IT_IMAGE_API_KEY"] == "private-new-image-token"
-    for name in (*NAMES, "BRICK_IT_MAX_COST", "BRICK_IT_JOB_TIMEOUT", "BRICK_IT_REQUEST_TIMEOUT", "BRICK_IT_MAX_CRITIQUE_ROUNDS", "OPENAI_STREAM"):
-        assert saved[name] == before[name]
-    assert app.state.jobs.settings == replace(settings, image_model="other-image-model", image_api_base="https://new-images.example/api/v1")
-    assert app.state.jobs.settings.reference_capabilities()["available"]
-    assert stat.S_IMODE(env_path.stat().st_mode) == 0o600
+    assert env_path.read_text() == before
+    user = client.get("/api/auth/me").json()["user"]
+    eff, worker_env, _, has_img_key = app.state.ai_settings.effective_runtime(user["id"])
+    assert eff.image_model == "other-image-model" and eff.image_api_base == "https://new-images.example/api/v1"
+    assert worker_env["BRICK_IT_IMAGE_API_KEY"] == "private-new-image-token"
+    assert has_img_key is True
     assert client.post("/api/ai/image/settings", json={"baseUrl": "https://new-images.example/api/v1", "apiKey": "", "model": "third-image-model"}).status_code == 200
-    assert dotenv_values(env_path)["BRICK_IT_IMAGE_API_KEY"] == "private-new-image-token"
     # Saving the builder subsequently must leave the image connection intact.
-    client.post("/api/ai/settings", json={"baseUrl": "https://new-builder.example", "model": "new-builder"})
-    assert dotenv_values(env_path)["BRICK_IT_IMAGE_API_KEY"] == "private-new-image-token"
-    assert app.state.jobs.settings.image_model == "third-image-model"
+    client.post("/api/ai/settings", json={"baseUrl": "https://new-builder.example", "apiKey": "builder-key-only", "model": "new-builder"})
+    eff2, worker_env2, _, _ = app.state.ai_settings.effective_runtime(user["id"])
+    assert eff2.image_model == "third-image-model"
+    assert worker_env2["BRICK_IT_IMAGE_API_KEY"] == "private-new-image-token"
 
 
-def test_image_settings_survive_restart(image_configured, monkeypatch):
-    client, _, env_path = image_configured
-    client.post("/api/ai/image/settings", json={"baseUrl": "https://new-images.example", "model": "new-image-model"})
-    for name in ("BRICK_IT_IMAGE_MODEL", "BRICK_IT_IMAGE_API_BASE", "BRICK_IT_IMAGE_API_KEY"):
-        monkeypatch.delenv(name)
-    import server.config as config
-    monkeypatch.setattr(config, "ROOT", env_path.parent)
-    restarted = Settings.from_env()
-    assert restarted.image_model == "new-image-model"
-    assert restarted.image_api_base == "https://new-images.example/v1"
-    assert os.environ["BRICK_IT_IMAGE_API_KEY"] == "private-image-token"
+def test_image_settings_survive_restart(image_configured):
+    client, app, env_path = image_configured
+    settings = app.state.jobs.settings
+    assert client.post("/api/ai/image/settings", json={"baseUrl": "https://new-images.example", "apiKey": "persisted-img-key", "model": "new-image-model"}).status_code == 200
+    token = client.cookies.get("brickit_session")
+
+    restarted_app = create_app(settings, env_path=env_path)
+    with TestClient(restarted_app, base_url="http://localhost:4173") as restarted_client:
+        restarted_client.cookies.set("brickit_session", token)
+        assert restarted_client.get("/api/ai/image/settings").json() == {
+            "baseUrl": "https://new-images.example/v1", "model": "new-image-model", "hasApiKey": True, "source": "user"
+        }
+        user = restarted_client.get("/api/auth/me").json()["user"]
+        eff, worker_env, _, _ = restarted_app.state.ai_settings.effective_runtime(user["id"])
+        assert eff.image_model == "new-image-model"
+        assert worker_env["BRICK_IT_IMAGE_API_KEY"] == "persisted-img-key"
 
 
 def test_image_save_is_blocked_during_generation(image_configured):
@@ -295,7 +314,7 @@ def test_image_save_is_blocked_during_generation(image_configured):
     before = env_path.read_text()
     app.state.jobs.tasks["held"] = SimpleNamespace(done=lambda: False)
     try:
-        result = client.post("/api/ai/image/settings", json={"baseUrl": "https://other.example", "model": "other"})
+        result = client.post("/api/ai/image/settings", json={"baseUrl": "https://other.example", "apiKey": "k", "model": "other"})
         assert result.status_code == 409
         assert env_path.read_text() == before
     finally:
@@ -312,11 +331,11 @@ def test_image_errors_never_leak_or_commit_credentials(image_configured, monkeyp
         assert result.status_code == 403
     assert env_path.read_text() == before
 
-    def fail(values):
-        raise PermissionError("private-new-image-token")
+    def fail(*args, **kwargs):
+        raise AuthStoreError("private-new-image-token")
 
-    monkeypatch.setattr(app.state.ai_settings, "_persist", fail)
+    monkeypatch.setattr(app.state.auth_store, "save_user_ai_settings", fail)
     result = client.post("/api/ai/image/settings", json={"baseUrl": "https://other.example", "apiKey": "private-new-image-token", "model": "other"})
     assert result.status_code == 503 and "private-new-image-token" not in result.text
     assert env_path.read_text() == before
-    assert app.state.jobs.settings.image_model == "gpt-image-2.6-sunburst"
+    assert client.get("/api/ai/image/settings").json()["model"] == "gpt-image-2.6-sunburst"

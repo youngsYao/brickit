@@ -101,7 +101,9 @@ class ApiFixture:
         def respond(route):
             request = route.request
             pathname = request.url.split("?", 1)[0].split("/api/", 1)[-1]
-            if pathname == "generation/capabilities":
+            if pathname == "auth/me":
+                route.fulfill(json={"authenticated": True, "user": {"id": "fixture-user", "name": "builder", "email": "builder@brick.it"}, "demoAvailable": True})
+            elif pathname == "generation/capabilities":
                 if self.availability == "network-error":
                     route.abort("connectionrefused")
                     return

@@ -86,9 +86,13 @@ def test_submission_preserves_source_and_schedules_reference_worker(tmp_path, mo
 def test_reference_artifacts_are_reviewable_before_or_after_model_failure(tmp_path, status):
     manager = JobManager(Settings(records_dir=tmp_path))
     with TestClient(create_app(manager.settings, manager=manager), base_url="http://localhost:4173") as client:
+        user = client.post(
+            "/api/auth/register",
+            json={"name": "RefReviewer", "email": "ref@example.com", "password": "password123"},
+        ).json()["user"]
         path = manager.store.path("a" * 32)
         path.mkdir()
-        manager.store.save(path.name, {"id": path.name, "status": status, "events": []})
+        manager.store.save(path.name, {"id": path.name, "userId": user["id"], "status": status, "events": []})
         put_references(path)
         response = client.get(f"/api/generations/{path.name}")
         assert response.status_code == 200

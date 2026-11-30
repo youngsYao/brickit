@@ -1,0 +1,80 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="460" height="580">
+  <title>积木工作室浮雕凸点通行证底板</title>
+  <g id="pass-sheet">
+    <defs>
+      <linearGradient id="pass-edge" x2="0" y2="1">
+        <stop stop-color="#f6f5ee"/>
+        <stop offset=".52" stop-color="#efefe6"/>
+        <stop offset="1" stop-color="#e6e8dd"/>
+      </linearGradient>
+      <radialGradient id="pass-paper" cx=".48" cy=".28" r=".85">
+        <stop stop-color="#fdfcf9"/>
+        <stop offset=".72" stop-color="#faf9f4"/>
+        <stop offset="1" stop-color="#f3f3eb"/>
+      </radialGradient>
+      <radialGradient id="pass-stud-fill" cx=".35" cy=".22" r=".85">
+        <stop stop-color="#fcfcf6"/>
+        <stop offset=".68" stop-color="#eff0e6"/>
+        <stop offset="1" stop-color="#e0e4d5"/>
+      </radialGradient>
+      <filter id="pass-sheet-shadow" x="-6%" y="-4%" width="112%" height="112%" color-interpolation-filters="sRGB">
+        <feDropShadow dx="0" dy="8" stdDeviation="12" flood-color="#455234" flood-opacity=".09"/>
+        <feDropShadow dx="0" dy="1.5" stdDeviation="1.5" flood-color="#5d684f" flood-opacity=".18"/>
+      </filter>
+      <filter id="pass-stud-shadow" x="-70%" y="-60%" width="240%" height="260%" color-interpolation-filters="sRGB">
+        <feDropShadow dx="0" dy="1" stdDeviation=".55" flood-color="#59644d" flood-opacity=".42"/>
+      </filter>
+      <g id="pass-stud">
+        <circle cy=".55" r="3.9" fill="#a2ab93" opacity=".22"/>
+        <circle r="3.75" fill="url(#pass-stud-fill)" stroke="#dde2d1" stroke-width=".45" filter="url(#pass-stud-shadow)"/>
+        <path d="M-3.1-.5a3.2 3.2 0 0 1 5-2.1" fill="none" stroke="#fffffb" stroke-width=".65" stroke-linecap="round" opacity=".92"/>
+      </g>
+      <g id="pass-stud-row">
+        <use href="#pass-stud" x="0%" transform="translate(20 0)"/>
+        <use href="#pass-stud" x="6.25%" transform="translate(17.5 0)"/>
+        <use href="#pass-stud" x="12.5%" transform="translate(15 0)"/>
+        <use href="#pass-stud" x="18.75%" transform="translate(12.5 0)"/>
+        <use href="#pass-stud" x="25%" transform="translate(10 0)"/>
+        <use href="#pass-stud" x="31.25%" transform="translate(7.5 0)"/>
+        <use href="#pass-stud" x="37.5%" transform="translate(5 0)"/>
+        <use href="#pass-stud" x="43.75%" transform="translate(2.5 0)"/>
+        <use href="#pass-stud" x="50%"/>
+        <use href="#pass-stud" x="56.25%" transform="translate(-2.5 0)"/>
+        <use href="#pass-stud" x="62.5%" transform="translate(-5 0)"/>
+        <use href="#pass-stud" x="68.75%" transform="translate(-7.5 0)"/>
+        <use href="#pass-stud" x="75%" transform="translate(-10 0)"/>
+        <use href="#pass-stud" x="81.25%" transform="translate(-12.5 0)"/>
+        <use href="#pass-stud" x="87.5%" transform="translate(-15 0)"/>
+        <use href="#pass-stud" x="93.75%" transform="translate(-17.5 0)"/>
+        <use href="#pass-stud" x="100%" transform="translate(-20 0)"/>
+      </g>
+      <g id="pass-stud-column">
+        <use href="#pass-stud" y="0%" transform="translate(0 42)"/>
+        <use href="#pass-stud" y="5.8824%" transform="translate(0 37.0588)"/>
+        <use href="#pass-stud" y="11.7647%" transform="translate(0 32.1176)"/>
+        <use href="#pass-stud" y="17.6471%" transform="translate(0 27.1765)"/>
+        <use href="#pass-stud" y="23.5294%" transform="translate(0 22.2353)"/>
+        <use href="#pass-stud" y="29.4118%" transform="translate(0 17.2941)"/>
+        <use href="#pass-stud" y="35.2941%" transform="translate(0 12.3529)"/>
+        <use href="#pass-stud" y="41.1765%" transform="translate(0 7.4118)"/>
+        <use href="#pass-stud" y="47.0588%" transform="translate(0 2.4706)"/>
+        <use href="#pass-stud" y="52.9412%" transform="translate(0 -2.4706)"/>
+        <use href="#pass-stud" y="58.8235%" transform="translate(0 -7.4118)"/>
+        <use href="#pass-stud" y="64.7059%" transform="translate(0 -12.3529)"/>
+        <use href="#pass-stud" y="70.5882%" transform="translate(0 -17.2941)"/>
+        <use href="#pass-stud" y="76.4706%" transform="translate(0 -22.2353)"/>
+        <use href="#pass-stud" y="82.3529%" transform="translate(0 -27.1765)"/>
+        <use href="#pass-stud" y="88.2353%" transform="translate(0 -32.1176)"/>
+        <use href="#pass-stud" y="94.1176%" transform="translate(0 -37.0588)"/>
+        <use href="#pass-stud" y="100%" transform="translate(0 -42)"/>
+      </g>
+    </defs>
+    <rect x="6" y="6" rx="14" style="width:calc(100% - 12px);height:calc(100% - 14px)" fill="url(#pass-edge)" stroke="#dce0d0" stroke-width=".8" filter="url(#pass-sheet-shadow)"/>
+    <rect x="6.8" y="6.8" rx="13.2" style="width:calc(100% - 13.6px);height:calc(100% - 15.6px)" fill="none" stroke="#fffffb" stroke-opacity=".78" stroke-width=".8"/>
+    <rect x="30" y="30" rx="10" style="width:calc(100% - 60px);height:calc(100% - 62px)" fill="url(#pass-paper)" stroke="#dfe3d4" stroke-width="1"/>
+    <use href="#pass-stud-row" y="18"/>
+    <use href="#pass-stud-row" y="100%" transform="translate(0 -20)"/>
+    <use href="#pass-stud-column" x="18"/>
+    <use href="#pass-stud-column" x="100%" transform="translate(-18 0)"/>
+  </g>
+</svg>

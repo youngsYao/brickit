@@ -1,4 +1,4 @@
-"""Bounded local jobs with real subprocess cancellation and disk recovery."""
+"""Bounded local jobs with real subprocess cancellation, per-user isolation and disk recovery."""
 
 from __future__ import annotations
 
@@ -31,25 +31,53 @@ class JobManager:
         meshes = mesh_store or PostgresMeshStore.for_url(settings.parts_database_url)
         self.store = JobStore(settings.records_dir, mesh_store=meshes)
         self.tasks: dict[str, asyncio.Task] = {}
+        self.task_owners: dict[str, str | None] = {}
         self.processes: dict[str, asyncio.subprocess.Process] = {}
+        self._job_runtime: dict[str, tuple[Settings, dict[str, str] | None]] = {}
 
     async def start(self) -> None:
         self.store.recover()
 
-    async def create(self, request: GenerationRequest) -> dict:
-        if sum(not task.done() for task in self.tasks.values()) >= self.settings.max_active:
+    def has_active_for_user(self, user_id: str) -> bool:
+        return any(
+            not task.done() and self.task_owners.get(job_id) in {user_id, None}
+            for job_id, task in self.tasks.items()
+        )
+
+    @staticmethod
+    def _public_record(record: dict) -> dict:
+        if "userId" not in record:
+            return record
+        copy = dict(record)
+        copy.pop("userId", None)
+        return copy
+
+    async def create(
+        self,
+        request: GenerationRequest,
+        *,
+        user_id: str | None = None,
+        runtime_settings: Settings | None = None,
+        worker_env: dict[str, str] | None = None,
+        has_builder_key: bool | None = None,
+        has_image_key: bool | None = None,
+    ) -> dict:
+        effective = runtime_settings or self.settings
+        if sum(not task.done() for task in self.tasks.values()) >= effective.max_active:
             raise ServiceError("BUSY", "本地已有生成任务，请等待完成或取消后重试。", 429)
-        capability = await asyncio.to_thread(self.settings.capabilities)
+        capability = await asyncio.to_thread(
+            effective.capabilities_with_keys, has_builder_key=has_builder_key, has_image_key=has_image_key
+        )
         if not capability["available"]:
             raise ServiceError("GENERATION_UNAVAILABLE", capability["reason"], 503)
-        if request.image is None and not self.settings.image_model:
+        if request.image is None and not effective.image_model:
             raise ServiceError("REFERENCE_MODEL_REQUIRED", "文字生成需要先配置多视角生图模型。", 422)
         try:
-            image = await asyncio.to_thread(request.decode_image, self.settings.max_image_bytes) if request.image else None
+            image = await asyncio.to_thread(request.decode_image, effective.max_image_bytes) if request.image else None
         except ValueError as exc:
             raise ServiceError("INVALID_IMAGE", str(exc), 422) from exc
         # Image decoding yields to the event loop. Recheck before reserving a slot.
-        if sum(not task.done() for task in self.tasks.values()) >= self.settings.max_active:
+        if sum(not task.done() for task in self.tasks.values()) >= effective.max_active:
             raise ServiceError("BUSY", "本地已有生成任务，请稍后重试。", 429)
         job_id = uuid.uuid4().hex
         path = self.store.path(job_id)
@@ -57,21 +85,34 @@ class JobManager:
         if image is not None:
             (path / "input.png").write_bytes(image)
         atomic_json(path / "request.json", request.model_dump(exclude={"image"}))
-        message = "任务已提交，正在准备多视角参考图。" if self.settings.image_model else "任务已提交，正在准备 BrickWright。"
+        message = "任务已提交，正在准备多视角参考图。" if effective.image_model else "任务已提交，正在准备 BrickWright。"
         record = {"id": job_id, "status": "queued", "stage": "queued", "message": message,
                   "createdAt": now(), "updatedAt": now(),
                   "events": [{"stage": "queued", "message": message, "at": now()}]}
+        if user_id is not None:
+            record["userId"] = user_id
         self.store.save(job_id, record)
-        self.tasks[job_id] = asyncio.create_task(self._run(job_id))
-        self.tasks[job_id].add_done_callback(lambda task: self.tasks.pop(job_id, None))
-        return record
+        self._job_runtime[job_id] = (effective, worker_env)
+        self.task_owners[job_id] = user_id
+        task = asyncio.create_task(self._run(job_id))
+        self.tasks[job_id] = task
+
+        def _cleanup(_task: asyncio.Task, jid: str = job_id) -> None:
+            self.tasks.pop(jid, None)
+            self.task_owners.pop(jid, None)
+            self._job_runtime.pop(jid, None)
+
+        task.add_done_callback(_cleanup)
+        return self._public_record(record)
 
     async def _run(self, job_id: str) -> None:
+        effective, worker_env = self._job_runtime.pop(job_id, (self.settings, None))
         process = None
         try:
             creation = asyncio.create_task(asyncio.create_subprocess_exec(
                 sys.executable, "-m", "server.worker", str(self.store.path(job_id)),
-                cwd=str(ROOT), stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+                cwd=str(ROOT), env=worker_env,
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
                 start_new_session=True, limit=1024 * 1024,
             ))
             try:
@@ -82,9 +123,9 @@ class JobManager:
                 process = await creation
                 raise
             self.processes[job_id] = process
-            stage = "referencing" if self.settings.image_model else "generating"
-            self.store.update(job_id, stage, "正在启动多视角参考图生成。" if self.settings.image_model else "正在启动照片分析和积木生成。")
-            await asyncio.wait_for(self._watch(job_id, process), timeout=self.settings.timeout)
+            stage = "referencing" if effective.image_model else "generating"
+            self.store.update(job_id, stage, "正在启动多视角参考图生成。" if effective.image_model else "正在启动照片分析和积木生成。")
+            await asyncio.wait_for(self._watch(job_id, process), timeout=effective.timeout)
             outcome_path = self.store.path(job_id) / "outcome.json"
             outcome = json.loads(outcome_path.read_text()) if outcome_path.is_file() else {}
             complete = outcome.get("ok") is True and process.returncode == 0
@@ -92,7 +133,7 @@ class JobManager:
                 path = self.store.path(job_id)
                 complete = (path / "project.json").is_file() and all((path / "artifacts" / n).is_file() for n in ARTIFACTS)
             if complete:
-                if self.settings.parts_backend == "postgres":
+                if effective.parts_backend == "postgres":
                     await asyncio.to_thread(self.store.compact_project, job_id)
                 self.store.update(job_id, "completed", "模型已完成并通过 BrickLayer 校验。")
             else:
@@ -140,9 +181,11 @@ class JobManager:
             pass
         await process.wait()
 
-    def get(self, job_id: str, *, include_result: bool = True) -> dict:
+    def get(self, job_id: str, *, include_result: bool = True, user_id: str | None = None) -> dict:
         try:
             record = self.store.read(job_id, include_result=include_result)
+            if user_id is not None and record.get("userId") != user_id:
+                raise ServiceError("NOT_FOUND", "找不到这个生成任务。", 404)
             path = self.store.path(job_id)
             if (path / "reference.json").is_file() and all((path / name).is_file() for name in REFERENCE_ARTIFACTS):
                 # Construct URLs from an allowlist, never from provider metadata.
@@ -152,14 +195,14 @@ class JobManager:
                     "sheetUrl": prefix + "reference.png", "synthetic": True,
                     "views": [{"id": key, "label": label, "url": prefix + f"reference-{key}.png"}
                               for key, label in (("front", "正面"), ("side", "侧面"), ("rear", "背面"), ("perspective", "透视"))]}
-            return record
+            return self._public_record(record)
         except KeyError as exc:
             raise ServiceError("NOT_FOUND", "找不到这个生成任务。", 404) from exc
         except MeshStorageError:
             raise ServiceError("MESH_STORAGE_UNAVAILABLE", "暂时无法读取这个模型的零件网格，请检查 PostgreSQL 连接后重试。", 503) from None
 
-    async def cancel(self, job_id: str) -> dict:
-        record = self.get(job_id, include_result=False)
+    async def cancel(self, job_id: str, *, user_id: str | None = None) -> dict:
+        record = self.get(job_id, include_result=False, user_id=user_id)
         task = self.tasks.get(job_id)
         if record["status"] not in TERMINAL:
             if task:
@@ -169,10 +212,10 @@ class JobManager:
                 except asyncio.CancelledError:
                     pass
             self.store.update(job_id, "cancelled", "生成已取消。")
-        return await asyncio.to_thread(self.get, job_id)
+        return await asyncio.to_thread(self.get, job_id, user_id=user_id)
 
-    def artifact(self, job_id: str, name: str) -> Path:
-        record = self.get(job_id, include_result=False)
+    def artifact(self, job_id: str, name: str, *, user_id: str | None = None) -> Path:
+        record = self.get(job_id, include_result=False, user_id=user_id)
         if name in REFERENCE_ARTIFACTS and record.get("referenceImages", {}).get("ready"):
             return self.store.path(job_id) / name
         if name not in ARTIFACTS or record["status"] != "completed":

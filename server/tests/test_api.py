@@ -32,6 +32,15 @@ def payload():
     return {"image": image_data(), "prompt": "a red cube", "size": "small", "style": "classic"}
 
 
+def _sign_in(client: TestClient, name: str = "ApiTester", email: str = "api@example.com") -> dict:
+    reg = client.post("/api/auth/register", json={"name": name, "email": email, "password": "password123"})
+    if reg.status_code == 201:
+        return reg.json()["user"]
+    login = client.post("/api/auth/login", json={"account": email, "password": "password123"})
+    assert login.status_code == 200
+    return login.json()["user"]
+
+
 @pytest.fixture
 def settings(tmp_path):
     return Settings(records_dir=tmp_path / "records", model="")
@@ -39,13 +48,17 @@ def settings(tmp_path):
 
 def test_missing_config_keeps_editor_available_and_generation_honest(settings):
     with TestClient(create_app(settings), base_url="http://localhost:4173") as client:
-        capability = client.get("/api/generation/capabilities").json()
-        assert capability["available"] is False
-        assert "右上角的 AI 模型设置" in capability["reason"]
+        guest_cap = client.get("/api/generation/capabilities").json()
+        assert guest_cap["available"] is False and guest_cap["requiresAuth"] is True
+        assert client.post("/api/generations", json=payload()).status_code == 401
         assert client.get("/").status_code == 200
         assert client.get("/assets/vendor/three.module.js").status_code == 200
         assert client.get("/health").json() == {"status": "ok"}
         assert client.get("/ready").status_code == 503
+        _sign_in(client)
+        capability = client.get("/api/generation/capabilities").json()
+        assert capability["available"] is False
+        assert "右上角的 AI 模型设置" in capability["reason"]
         response = client.post("/api/generations", json=payload())
         assert response.status_code == 503
         assert response.json()["error"]["code"] == "GENERATION_UNAVAILABLE"
@@ -53,6 +66,7 @@ def test_missing_config_keeps_editor_available_and_generation_honest(settings):
 
 def test_cross_origin_and_invalid_request_do_not_start_paid_job(settings):
     with TestClient(create_app(settings), base_url="http://localhost:4173") as client:
+        _sign_in(client)
         for origin in ("https://evil.example", "http://localhost:4174", "null", "http://localhost:bad"):
             assert client.post("/api/generations", json=payload(), headers={"origin": origin}).status_code == 403
         assert client.post("/api/generations", content="{}", headers={"content-type": "text/plain"}).status_code == 415
@@ -62,12 +76,13 @@ def test_cross_origin_and_invalid_request_do_not_start_paid_job(settings):
         assert client.get("/api/generations/not-a-job").status_code == 404
         assert client.get("/api/unknown").status_code == 404
         assert client.get("/", headers={"host": "evil.example"}).status_code == 403
-        assert list(settings.records_dir.iterdir()) == []
+        assert [p for p in settings.records_dir.iterdir() if p.is_dir()] == []
 
 
 def test_body_limit_and_invalid_image_are_bounded(settings, monkeypatch):
     monkeypatch.setattr(Settings, "capabilities", lambda self: {"available": True, "reason": "ready"})
     with TestClient(create_app(replace(settings, max_body_bytes=1024)), base_url="http://localhost:4173") as client:
+        _sign_in(client)
         assert client.post("/api/generations", json={**payload(), "prompt": "x" * 3000}).status_code == 413
         response = client.post("/api/generations", json={**payload(), "image": "data:image/png;base64,SGVsbG8gd29ybGQ="})
         assert response.status_code == 422
@@ -211,6 +226,7 @@ atomic_json(path/"outcome.json",{"ok":True})
 '''
     children = mock_local_child(monkeypatch, code)
     with TestClient(create_app(settings), base_url="http://localhost:4173") as client:
+        _sign_in(client)
         response = client.post("/api/generations", json=payload(), headers={"origin": "http://localhost:4173"})
         assert response.status_code == 202
         job_id = response.json()["id"]
@@ -239,4 +255,5 @@ atomic_json(path/"outcome.json",{"ok":True})
     assert children[0].returncode == 0
     if backend == "postgres":
         with TestClient(create_app(replace(settings, parts_backend="local")), base_url="http://localhost:4173") as client:
+            _sign_in(client)
             assert client.get(f"/api/generations/{job_id}").json() == job
