@@ -13,11 +13,17 @@ from server.exporter import SDK_COMMIT
 from server.ldraw_library import MARKER_NAME
 from server.parts import PartsService
 from server.parts_postgres import search_terms
+from server.postgres import connect_rds, ensure_pg_trgm
 
 MIGRATION = ROOT / "server" / "migrations" / "001_parts_catalog.sql"
 
 
-def import_catalogue(database_url: str, service: PartsService) -> tuple[int, int, int]:
+def import_catalogue(
+    database_url: str,
+    service: PartsService,
+    *,
+    settings: Settings | None = None,
+) -> tuple[int, int, int]:
     from bricklayer.ldraw import partdata
 
     if not service.library_root or not service.catalogue:
@@ -37,10 +43,20 @@ def import_catalogue(database_url: str, service: PartsService) -> tuple[int, int
         [snapshot, SDK_COMMIT, library_total, rows], allow_nan=False, separators=(",", ":")
     )
     fingerprint = hashlib.sha256(fingerprint_data.encode()).hexdigest()
-    with psycopg.connect(database_url, connect_timeout=5) as conn:
+    with connect_rds(
+        database_url,
+        settings=settings,
+        statement_timeout_ms=60000,
+        error_label="BRICK_IT_PARTS_DATABASE_URL",
+    ) as conn:
         # Concurrent imports must publish complete releases in sequence, including on a new database.
         conn.execute("SELECT pg_advisory_xact_lock(704622, 1)")
-        conn.execute(MIGRATION.read_text(encoding="utf-8"))
+        ensure_pg_trgm(conn)
+        migration_sql = "\n".join(
+            line for line in MIGRATION.read_text(encoding="utf-8").splitlines()
+            if not line.strip().upper().startswith("CREATE EXTENSION IF NOT EXISTS PG_TRGM")
+        )
+        conn.execute(migration_sql)
         release = conn.execute(
             "SELECT id FROM brick_it_catalog.catalog_releases WHERE fingerprint = %s", (fingerprint,)
         ).fetchone()
@@ -77,7 +93,11 @@ def main() -> int:
         settings = Settings.from_env()
         if not settings.parts_database_url:
             raise ValueError("请先设置 BRICK_IT_PARTS_DATABASE_URL。")
-        release_id, count, library_total = import_catalogue(settings.parts_database_url, PartsService())
+        release_id, count, library_total = import_catalogue(
+            settings.parts_database_url,
+            PartsService(),
+            settings=settings,
+        )
     except (ValueError, OSError, ImportError) as exc:
         print(f"零件目录导入失败：{exc}", file=sys.stderr)
         return 1

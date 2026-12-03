@@ -17,10 +17,10 @@ from pathlib import Path
 
 import psycopg
 from cryptography.fernet import Fernet, InvalidToken
-from psycopg.conninfo import conninfo_to_dict
 from psycopg_pool import ConnectionPool
 
 from .config import ROOT, Settings
+from .postgres import create_rds_pool
 
 LOGGER = logging.getLogger("brick_it.auth_store")
 
@@ -78,6 +78,9 @@ CREATE TABLE IF NOT EXISTS user_ai_settings (
     builder_base_url TEXT NOT NULL DEFAULT '',
     builder_model TEXT NOT NULL DEFAULT '',
     builder_api_key_enc TEXT NOT NULL DEFAULT '',
+    vision_base_url TEXT NOT NULL DEFAULT '',
+    vision_model TEXT NOT NULL DEFAULT '',
+    vision_api_key_enc TEXT NOT NULL DEFAULT '',
     image_base_url TEXT NOT NULL DEFAULT '',
     image_model TEXT NOT NULL DEFAULT '',
     image_api_key_enc TEXT NOT NULL DEFAULT '',
@@ -172,10 +175,20 @@ def _empty_ai_settings() -> dict:
         "builderBaseUrl": "",
         "builderModel": "",
         "builderApiKey": "",
+        "visionBaseUrl": "",
+        "visionModel": "",
+        "visionApiKey": "",
         "imageBaseUrl": "",
         "imageModel": "",
         "imageApiKey": "",
     }
+
+
+def _resolve_profile_kind(*, image: bool = False, kind: str | None = None) -> str:
+    resolved = kind if kind is not None else ("image" if image else "builder")
+    if resolved not in {"builder", "vision", "image"}:
+        raise ValueError(f"Unsupported AI profile kind: {resolved}")
+    return resolved
 
 
 class KeyBox:
@@ -278,11 +291,15 @@ class BaseAuthStore:
         self,
         user_id: str,
         *,
-        image: bool,
+        image: bool = False,
+        kind: str | None = None,
         base_url: str,
         model: str,
         api_key: str,
     ) -> dict:
+        raise NotImplementedError
+
+    def clear_user_ai_settings(self, user_id: str, *, kind: str) -> dict:
         raise NotImplementedError
 
 
@@ -302,6 +319,12 @@ class SqliteAuthStore(BaseAuthStore):
             conn.execute("PRAGMA foreign_keys = ON")
             conn.execute("PRAGMA journal_mode = WAL")
             conn.executescript(SQLITE_SCHEMA_SQL)
+            existing_cols = {
+                row[1] for row in conn.execute("PRAGMA table_info(user_ai_settings)").fetchall()
+            }
+            for col in ("vision_base_url", "vision_model", "vision_api_key_enc"):
+                if col not in existing_cols:
+                    conn.execute(f"ALTER TABLE user_ai_settings ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
             conn.commit()
             try:
                 self.db_path.chmod(0o600)
@@ -479,6 +502,7 @@ class SqliteAuthStore(BaseAuthStore):
             conn = self._require_conn()
             row = conn.execute(
                 "SELECT builder_base_url, builder_model, builder_api_key_enc, "
+                "vision_base_url, vision_model, vision_api_key_enc, "
                 "image_base_url, image_model, image_api_key_enc "
                 "FROM user_ai_settings WHERE user_id = ?",
                 (user_id,),
@@ -489,35 +513,48 @@ class SqliteAuthStore(BaseAuthStore):
             "builderBaseUrl": row[0],
             "builderModel": row[1],
             "builderApiKey": self.key_box.decrypt(row[2]),
-            "imageBaseUrl": row[3],
-            "imageModel": row[4],
-            "imageApiKey": self.key_box.decrypt(row[5]),
+            "visionBaseUrl": row[3],
+            "visionModel": row[4],
+            "visionApiKey": self.key_box.decrypt(row[5]),
+            "imageBaseUrl": row[6],
+            "imageModel": row[7],
+            "imageApiKey": self.key_box.decrypt(row[8]),
         }
 
     def save_user_ai_settings(
         self,
         user_id: str,
         *,
-        image: bool,
+        image: bool = False,
+        kind: str | None = None,
         base_url: str,
         model: str,
         api_key: str,
     ) -> dict:
+        profile = _resolve_profile_kind(image=image, kind=kind)
         stamp = _iso(_utc_now())
         with self._lock:
             conn = self._require_conn()
             existing = conn.execute(
                 "SELECT builder_base_url, builder_model, builder_api_key_enc, "
+                "vision_base_url, vision_model, vision_api_key_enc, "
                 "image_base_url, image_model, image_api_key_enc "
                 "FROM user_ai_settings WHERE user_id = ?",
                 (user_id,),
             ).fetchone()
-            b_url, b_model, b_enc, i_url, i_model, i_enc = existing or ("", "", "", "", "", "")
-            if image:
+            b_url, b_model, b_enc, v_url, v_model, v_enc, i_url, i_model, i_enc = (
+                existing or ("", "", "", "", "", "", "", "", "")
+            )
+            if profile == "image":
                 i_url = base_url
                 i_model = model
                 if api_key:
                     i_enc = self.key_box.encrypt(api_key)
+            elif profile == "vision":
+                v_url = base_url
+                v_model = model
+                if api_key:
+                    v_enc = self.key_box.encrypt(api_key)
             else:
                 b_url = base_url
                 b_model = model
@@ -527,22 +564,71 @@ class SqliteAuthStore(BaseAuthStore):
                 conn.execute(
                     "INSERT INTO user_ai_settings "
                     "(user_id, builder_base_url, builder_model, builder_api_key_enc, "
+                    "vision_base_url, vision_model, vision_api_key_enc, "
                     "image_base_url, image_model, image_api_key_enc, updated_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
                     "ON CONFLICT(user_id) DO UPDATE SET "
                     "builder_base_url = excluded.builder_base_url, "
                     "builder_model = excluded.builder_model, "
                     "builder_api_key_enc = excluded.builder_api_key_enc, "
+                    "vision_base_url = excluded.vision_base_url, "
+                    "vision_model = excluded.vision_model, "
+                    "vision_api_key_enc = excluded.vision_api_key_enc, "
                     "image_base_url = excluded.image_base_url, "
                     "image_model = excluded.image_model, "
                     "image_api_key_enc = excluded.image_api_key_enc, "
                     "updated_at = excluded.updated_at",
-                    (user_id, b_url, b_model, b_enc, i_url, i_model, i_enc, stamp),
+                    (user_id, b_url, b_model, b_enc, v_url, v_model, v_enc, i_url, i_model, i_enc, stamp),
                 )
         return {
             "builderBaseUrl": b_url,
             "builderModel": b_model,
             "builderApiKey": self.key_box.decrypt(b_enc),
+            "visionBaseUrl": v_url,
+            "visionModel": v_model,
+            "visionApiKey": self.key_box.decrypt(v_enc),
+            "imageBaseUrl": i_url,
+            "imageModel": i_model,
+            "imageApiKey": self.key_box.decrypt(i_enc),
+        }
+
+    def clear_user_ai_settings(self, user_id: str, *, kind: str) -> dict:
+        profile = _resolve_profile_kind(kind=kind)
+        stamp = _iso(_utc_now())
+        with self._lock:
+            conn = self._require_conn()
+            existing = conn.execute(
+                "SELECT builder_base_url, builder_model, builder_api_key_enc, "
+                "vision_base_url, vision_model, vision_api_key_enc, "
+                "image_base_url, image_model, image_api_key_enc "
+                "FROM user_ai_settings WHERE user_id = ?",
+                (user_id,),
+            ).fetchone()
+            if existing is None:
+                return _empty_ai_settings()
+            b_url, b_model, b_enc, v_url, v_model, v_enc, i_url, i_model, i_enc = existing
+            if profile == "vision":
+                v_url, v_model, v_enc = "", "", ""
+            elif profile == "image":
+                i_url, i_model, i_enc = "", "", ""
+            else:
+                b_url, b_model, b_enc = "", "", ""
+            with conn:
+                conn.execute(
+                    "UPDATE user_ai_settings SET "
+                    "builder_base_url = ?, builder_model = ?, builder_api_key_enc = ?, "
+                    "vision_base_url = ?, vision_model = ?, vision_api_key_enc = ?, "
+                    "image_base_url = ?, image_model = ?, image_api_key_enc = ?, "
+                    "updated_at = ? WHERE user_id = ?",
+                    (b_url, b_model, b_enc, v_url, v_model, v_enc, i_url, i_model, i_enc, stamp, user_id),
+                )
+        return {
+            "builderBaseUrl": b_url,
+            "builderModel": b_model,
+            "builderApiKey": self.key_box.decrypt(b_enc),
+            "visionBaseUrl": v_url,
+            "visionModel": v_model,
+            "visionApiKey": self.key_box.decrypt(v_enc),
             "imageBaseUrl": i_url,
             "imageModel": i_model,
             "imageApiKey": self.key_box.decrypt(i_enc),
@@ -550,39 +636,61 @@ class SqliteAuthStore(BaseAuthStore):
 
 
 class PostgresAuthStore(BaseAuthStore):
-    def __init__(self, settings: Settings, database_url: str | None = None):
+    def __init__(
+        self,
+        settings: Settings,
+        database_url: str | None = None,
+        *,
+        shared_pool: ConnectionPool | None = None,
+    ):
         super().__init__(settings)
-        url = database_url or settings.resolved_auth_database_url
-        try:
-            connection_options = conninfo_to_dict(url).get("options", "")
-        except psycopg.Error:
-            raise ValueError("BRICK_IT_AUTH_DATABASE_URL is not a valid PostgreSQL connection string") from None
-        self.pool = ConnectionPool(
-            url,
-            min_size=1,
-            max_size=4,
-            timeout=3,
-            open=False,
-            kwargs={"connect_timeout": 3, "options": f"{connection_options} -c statement_timeout=5000".strip()},
-        )
+        if shared_pool is not None:
+            self.pool = shared_pool
+            self._owns_pool = False
+        else:
+            url = database_url or settings.resolved_auth_database_url
+            self.pool = create_rds_pool(
+                url,
+                settings=settings,
+                min_size=1,
+                max_size=4,
+                error_label="BRICK_IT_AUTH_DATABASE_URL",
+            )
+            self._owns_pool = True
         self._opened = False
+
+    def _schema_ready(self, conn: psycopg.Connection) -> bool:
+        rows = conn.execute(
+            "SELECT table_name, column_name FROM information_schema.columns "
+            "WHERE table_schema = 'brick_it_auth' "
+            "AND table_name IN ('users', 'sessions', 'password_reset_tokens', 'user_ai_settings')"
+        ).fetchall()
+        tables = {table for table, _ in rows}
+        ai_cols = {col for table, col in rows if table == "user_ai_settings"}
+        return (
+            tables >= {"users", "sessions", "password_reset_tokens", "user_ai_settings"}
+            and ai_cols >= {"vision_base_url", "vision_model", "vision_api_key_enc"}
+        )
 
     def open(self) -> None:
         if self._opened:
             return
-        self.pool.open()
+        if self._owns_pool:
+            self.pool.open()
         self._opened = True
-        sql = PG_MIGRATION_PATH.read_text(encoding="utf-8")
         with self.pool.connection() as conn:
-            with conn.cursor() as cur:
-                cur.execute(sql)
-            conn.commit()
+            if not self._schema_ready(conn):
+                sql = PG_MIGRATION_PATH.read_text(encoding="utf-8")
+                with conn.cursor() as cur:
+                    cur.execute(sql)
+                conn.commit()
         if self.settings.demo_account_enabled:
             self.ensure_demo_user()
 
     def close(self) -> None:
         if self._opened:
-            self.pool.close()
+            if self._owns_pool:
+                self.pool.close()
             self._opened = False
 
     def create_user(self, name: str, email: str, password: str) -> dict:
@@ -767,6 +875,7 @@ class PostgresAuthStore(BaseAuthStore):
             with self.pool.connection() as conn:
                 row = conn.execute(
                     "SELECT builder_base_url, builder_model, builder_api_key_enc, "
+                    "vision_base_url, vision_model, vision_api_key_enc, "
                     "image_base_url, image_model, image_api_key_enc "
                     "FROM brick_it_auth.user_ai_settings WHERE user_id = %s",
                     (user_id,),
@@ -780,35 +889,48 @@ class PostgresAuthStore(BaseAuthStore):
             "builderBaseUrl": row[0],
             "builderModel": row[1],
             "builderApiKey": self.key_box.decrypt(row[2]),
-            "imageBaseUrl": row[3],
-            "imageModel": row[4],
-            "imageApiKey": self.key_box.decrypt(row[5]),
+            "visionBaseUrl": row[3],
+            "visionModel": row[4],
+            "visionApiKey": self.key_box.decrypt(row[5]),
+            "imageBaseUrl": row[6],
+            "imageModel": row[7],
+            "imageApiKey": self.key_box.decrypt(row[8]),
         }
 
     def save_user_ai_settings(
         self,
         user_id: str,
         *,
-        image: bool,
+        image: bool = False,
+        kind: str | None = None,
         base_url: str,
         model: str,
         api_key: str,
     ) -> dict:
+        profile = _resolve_profile_kind(image=image, kind=kind)
         now_dt = _utc_now()
         try:
             with self.pool.connection() as conn:
                 existing = conn.execute(
                     "SELECT builder_base_url, builder_model, builder_api_key_enc, "
+                    "vision_base_url, vision_model, vision_api_key_enc, "
                     "image_base_url, image_model, image_api_key_enc "
                     "FROM brick_it_auth.user_ai_settings WHERE user_id = %s FOR UPDATE",
                     (user_id,),
                 ).fetchone()
-                b_url, b_model, b_enc, i_url, i_model, i_enc = existing or ("", "", "", "", "", "")
-                if image:
+                b_url, b_model, b_enc, v_url, v_model, v_enc, i_url, i_model, i_enc = (
+                    existing or ("", "", "", "", "", "", "", "", "")
+                )
+                if profile == "image":
                     i_url = base_url
                     i_model = model
                     if api_key:
                         i_enc = self.key_box.encrypt(api_key)
+                elif profile == "vision":
+                    v_url = base_url
+                    v_model = model
+                    if api_key:
+                        v_enc = self.key_box.encrypt(api_key)
                 else:
                     b_url = base_url
                     b_model = model
@@ -817,17 +939,21 @@ class PostgresAuthStore(BaseAuthStore):
                 conn.execute(
                     "INSERT INTO brick_it_auth.user_ai_settings "
                     "(user_id, builder_base_url, builder_model, builder_api_key_enc, "
+                    "vision_base_url, vision_model, vision_api_key_enc, "
                     "image_base_url, image_model, image_api_key_enc, updated_at) "
-                    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s) "
+                    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
                     "ON CONFLICT(user_id) DO UPDATE SET "
                     "builder_base_url = EXCLUDED.builder_base_url, "
                     "builder_model = EXCLUDED.builder_model, "
                     "builder_api_key_enc = EXCLUDED.builder_api_key_enc, "
+                    "vision_base_url = EXCLUDED.vision_base_url, "
+                    "vision_model = EXCLUDED.vision_model, "
+                    "vision_api_key_enc = EXCLUDED.vision_api_key_enc, "
                     "image_base_url = EXCLUDED.image_base_url, "
                     "image_model = EXCLUDED.image_model, "
                     "image_api_key_enc = EXCLUDED.image_api_key_enc, "
                     "updated_at = EXCLUDED.updated_at",
-                    (user_id, b_url, b_model, b_enc, i_url, i_model, i_enc, now_dt),
+                    (user_id, b_url, b_model, b_enc, v_url, v_model, v_enc, i_url, i_model, i_enc, now_dt),
                 )
                 conn.commit()
         except psycopg.Error as exc:
@@ -837,13 +963,65 @@ class PostgresAuthStore(BaseAuthStore):
             "builderBaseUrl": b_url,
             "builderModel": b_model,
             "builderApiKey": self.key_box.decrypt(b_enc),
+            "visionBaseUrl": v_url,
+            "visionModel": v_model,
+            "visionApiKey": self.key_box.decrypt(v_enc),
+            "imageBaseUrl": i_url,
+            "imageModel": i_model,
+            "imageApiKey": self.key_box.decrypt(i_enc),
+        }
+
+    def clear_user_ai_settings(self, user_id: str, *, kind: str) -> dict:
+        profile = _resolve_profile_kind(kind=kind)
+        now_dt = _utc_now()
+        try:
+            with self.pool.connection() as conn:
+                existing = conn.execute(
+                    "SELECT builder_base_url, builder_model, builder_api_key_enc, "
+                    "vision_base_url, vision_model, vision_api_key_enc, "
+                    "image_base_url, image_model, image_api_key_enc "
+                    "FROM brick_it_auth.user_ai_settings WHERE user_id = %s FOR UPDATE",
+                    (user_id,),
+                ).fetchone()
+                if existing is None:
+                    return _empty_ai_settings()
+                b_url, b_model, b_enc, v_url, v_model, v_enc, i_url, i_model, i_enc = existing
+                if profile == "vision":
+                    v_url, v_model, v_enc = "", "", ""
+                elif profile == "image":
+                    i_url, i_model, i_enc = "", "", ""
+                else:
+                    b_url, b_model, b_enc = "", "", ""
+                conn.execute(
+                    "UPDATE brick_it_auth.user_ai_settings SET "
+                    "builder_base_url = %s, builder_model = %s, builder_api_key_enc = %s, "
+                    "vision_base_url = %s, vision_model = %s, vision_api_key_enc = %s, "
+                    "image_base_url = %s, image_model = %s, image_api_key_enc = %s, "
+                    "updated_at = %s WHERE user_id = %s",
+                    (b_url, b_model, b_enc, v_url, v_model, v_enc, i_url, i_model, i_enc, now_dt, user_id),
+                )
+                conn.commit()
+        except psycopg.Error as exc:
+            LOGGER.warning("PostgreSQL clear_user_ai_settings failed (%s)", type(exc).__name__)
+            raise AuthStoreError("无法清空个人 AI 设置，请稍后重试。") from None
+        return {
+            "builderBaseUrl": b_url,
+            "builderModel": b_model,
+            "builderApiKey": self.key_box.decrypt(b_enc),
+            "visionBaseUrl": v_url,
+            "visionModel": v_model,
+            "visionApiKey": self.key_box.decrypt(v_enc),
             "imageBaseUrl": i_url,
             "imageModel": i_model,
             "imageApiKey": self.key_box.decrypt(i_enc),
         }
 
 
-def create_auth_store(settings: Settings) -> BaseAuthStore:
+def create_auth_store(
+    settings: Settings,
+    *,
+    shared_pool: ConnectionPool | None = None,
+) -> BaseAuthStore:
     if settings.auth_backend == "postgres":
-        return PostgresAuthStore(settings)
+        return PostgresAuthStore(settings, shared_pool=shared_pool)
     return SqliteAuthStore(settings)

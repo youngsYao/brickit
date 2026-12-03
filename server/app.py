@@ -54,10 +54,25 @@ def create_app(
     auth_store: BaseAuthStore | None = None,
 ) -> FastAPI:
     settings = settings or Settings.from_env()
-    catalogue = PostgresCatalogue(settings.parts_database_url) if settings.parts_backend == "postgres" else None
-    mesh_store = PostgresMeshStore(catalogue.pool.connection) if catalogue else None
+    catalogue = (
+        PostgresCatalogue(settings.parts_database_url, settings=settings)
+        if settings.parts_backend == "postgres"
+        else None
+    )
+    mesh_store = (
+        PostgresMeshStore(catalogue.pool.connection, statement_timeout_ms=settings.db_statement_timeout_ms)
+        if catalogue
+        else None
+    )
     manager = manager or JobManager(settings, mesh_store=mesh_store)
-    auth_store = auth_store or create_auth_store(settings)
+    shared_pool = (
+        catalogue.pool
+        if catalogue is not None
+        and settings.auth_backend == "postgres"
+        and settings.resolved_auth_database_url == settings.parts_database_url
+        else None
+    )
+    auth_store = auth_store or create_auth_store(settings, shared_pool=shared_pool)
     ai_settings = AISettings(manager, auth_store, env_path)
     allowed_hosts = {host.lower() for host in settings.allowed_hosts}
 
@@ -161,6 +176,7 @@ def create_app(
     async def capabilities(request: Request):
         user = await current_user(request)
         if user is None:
+            ref_disabled = not manager.settings.reference_images_enabled
             return {
                 "available": False,
                 "requiresAuth": True,
@@ -168,6 +184,7 @@ def create_app(
                 "referenceImages": {
                     "enabled": False,
                     "available": False,
+                    **({"featureDisabled": True} if ref_disabled else {}),
                     "model": "",
                     "reason": "",
                     "views": ["front", "side", "rear", "perspective"],
@@ -188,6 +205,22 @@ def create_app(
     async def save_ai_settings(request: SaveSettingsRequest, user: dict = Depends(require_user)):
         return await ai_settings.save(request, user_id=user["id"])
 
+    @app.get("/api/ai/vision/settings")
+    async def get_vision_settings(user: dict = Depends(require_user)):
+        return await asyncio.to_thread(ai_settings.public, user["id"], kind="vision")
+
+    @app.post("/api/ai/vision/models")
+    async def list_vision_models(request: ModelsRequest, user: dict = Depends(require_user)):
+        return await ai_settings.models(request, user_id=user["id"], kind="vision")
+
+    @app.post("/api/ai/vision/settings")
+    async def save_vision_settings(request: SaveSettingsRequest, user: dict = Depends(require_user)):
+        return await ai_settings.save(request, user_id=user["id"], kind="vision")
+
+    @app.delete("/api/ai/vision/settings")
+    async def clear_vision_settings(user: dict = Depends(require_user)):
+        return await ai_settings.clear_vision(user["id"])
+
     @app.get("/api/ai/image/settings")
     async def get_image_settings(user: dict = Depends(require_user)):
         return await asyncio.to_thread(ai_settings.public, user["id"], image=True)
@@ -206,6 +239,11 @@ def create_app(
             effective, worker_env, has_builder_key, has_image_key = await asyncio.to_thread(
                 ai_settings.effective_runtime, user["id"]
             )
+            has_vision_key = (
+                bool(worker_env.get("BRICK_IT_VISION_API_KEY", "").strip())
+                if effective.vision_model
+                else None
+            )
             return await manager.create(
                 request,
                 user_id=user["id"],
@@ -213,6 +251,7 @@ def create_app(
                 worker_env=worker_env,
                 has_builder_key=has_builder_key,
                 has_image_key=has_image_key,
+                has_vision_key=has_vision_key,
             )
 
     @app.get("/api/generations/{job_id}")

@@ -179,6 +179,15 @@ def resume_conversation(record, job_dir: Path, records_dir: Path) -> Iterator[di
 
     record.write_build(source)
     atomic_json(job_dir / "resume-info.json", {**info, "sourceSha256": hashlib.sha256(source.encode()).hexdigest()})
+    old_vision_cache = records_dir.resolve() / info["jobId"] / "vision-cache.json"
+    new_vision_cache = job_dir / "vision-cache.json"
+    if old_vision_cache.is_file() and not new_vision_cache.exists():
+        try:
+            cache_bytes = _read(old_vision_cache, (records_dir.resolve() / info["jobId"]).resolve())
+            new_vision_cache.write_bytes(cache_bytes)
+            new_vision_cache.chmod(0o600)
+        except (ResumeRejected, OSError):
+            pass
     original = loop.Transcript
     followup: str | list[dict] = CONTINUE_MESSAGE
     if info.get("contextMode") != "fresh":

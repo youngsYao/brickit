@@ -32,10 +32,11 @@ def main():
     hold_image_models = False
     pending_image_models = []
     image_settings = {'baseUrl': 'https://images.example/v1', 'model': 'gpt-image-2.6-sunburst', 'hasApiKey': True}
+    vision_settings = {'baseUrl': 'https://models.example/v1', 'model': '', 'hasApiKey': True}
     capabilities = []
 
     def api(route):
-        nonlocal fail_models, image_settings
+        nonlocal fail_models, image_settings, vision_settings
         request = route.request
         path = request.url.split('/api/', 1)[1]
         if path == 'ai/settings':
@@ -44,7 +45,14 @@ def main():
             else:
                 value = request.post_data_json
                 calls.append(('settings', value))
-                body = {'baseUrl': value['baseUrl'].rstrip('/') + ('/v1' if not value['baseUrl'].rstrip('/').endswith('/v1') else ''), 'model': value['model'], 'hasApiKey': True}
+                raw = value['baseUrl'].rstrip('/')
+                if raw.endswith('modelarts-maas.com'):
+                    norm = raw + '/openai/v1'
+                elif raw.endswith('/v1') or raw.endswith('/v2'):
+                    norm = raw
+                else:
+                    norm = raw + '/v1'
+                body = {'baseUrl': norm, 'model': value['model'], 'hasApiKey': True}
             route.fulfill(json=body)
         elif path == 'ai/models':
             calls.append(('models', request.post_data_json))
@@ -52,6 +60,18 @@ def main():
                 route.fulfill(status=401, json={'error': {'code':'MODEL_AUTH_FAILED', 'message':'密钥无效，请检查后重试。'}})
             else:
                 route.fulfill(json={'models': [{'id':'gpt-6-astra'}, {'id':'gpt-6-sol'}]})
+        elif path == 'ai/vision/settings':
+            if request.method == 'POST':
+                value = request.post_data_json
+                calls.append(('vision-settings', value))
+                vision_settings = {'baseUrl': value['baseUrl'].rstrip('/'), 'model': value['model'], 'hasApiKey': True}
+            elif request.method == 'DELETE':
+                calls.append(('vision-clear', None))
+                vision_settings = {'baseUrl': 'https://api.modelarts-maas.com/openai/v1', 'model': '', 'hasApiKey': True}
+            route.fulfill(json=vision_settings)
+        elif path == 'ai/vision/models':
+            calls.append(('vision-models', request.post_data_json))
+            route.fulfill(status=404, json={'error': {'code': 'MODEL_LIST_FAILED', 'message': '该地址未提供模型列表。'}})
         elif path == 'ai/image/settings':
             if request.method == 'POST':
                 value = request.post_data_json
@@ -144,7 +164,24 @@ def main():
             page.screenshot(path=str(output/'ai-settings-mobile.png'),full_page=True)
             expect(page.locator('#ai-base-url')).to_be_editable()
 
+            # Route B Vision tab: MaaS preset, copy-builder URL, manual model input, and clear back to single-model.
+            page.get_by_role('tab', name='视觉模型').click()
+            expect(page.locator('#ai-vision-settings-form')).to_be_visible()
+            page.locator('#ai-vision-settings-form [data-preset-url]').click()
+            expect(page.locator('#ai-vision-base-url')).to_have_value('https://api.modelarts-maas.com/openai/v1')
+            page.locator('#ai-vision-models-manual').click()
+            expect(page.locator('#ai-vision-model-custom')).to_be_visible()
+            page.locator('#ai-vision-model-custom').fill('Qwen2.5-VL-72B-Instruct')
+            page.locator('#ai-vision-settings-save').click()
+            expect(page.locator('#ai-vision-settings-status')).to_contain_text('路线 B 双模型协同')
+            assert calls[-1] == ('vision-settings', {'baseUrl': 'https://api.modelarts-maas.com/openai/v1', 'apiKey': '', 'model': 'Qwen2.5-VL-72B-Instruct'})
+            expect(page.locator('#ai-vision-clear')).to_be_visible()
+            page.locator('#ai-vision-clear').click()
+            expect(page.locator('#ai-vision-settings-status')).to_contain_text('单模型模式')
+            assert calls[-1] == ('vision-clear', None)
+
             # Independent image settings keep modelling drafts and keys intact.
+            page.get_by_role('tab', name='积木建模').click()
             builder_value=page.locator('#ai-model').input_value()
             page.get_by_role('tab',name='参考图生成').click()
             expect(page.locator('#ai-settings-form')).to_be_hidden()
@@ -185,11 +222,16 @@ def main():
             expect(page.locator('#ai-image-settings-status')).to_contain_text('生图设置已保存')
             assert calls[-1]==('image-settings',{'baseUrl':'https://final-images.example/v1','apiKey':'','model':'fixture-image-alternative'})
             image_tab=page.get_by_role('tab',name='参考图生成')
+            vision_tab=page.get_by_role('tab',name='视觉模型')
             image_tab.focus();image_tab.press('ArrowLeft')
+            expect(vision_tab).to_be_focused()
+            vision_tab.press('ArrowLeft')
             expect(page.get_by_role('tab',name='积木建模')).to_be_focused()
             expect(page.locator('#ai-model')).to_have_value(builder_value)
             expect(page.locator('#ai-api-key')).to_have_value('')
             page.get_by_role('tab',name='积木建模').press('ArrowRight')
+            expect(vision_tab).to_be_focused()
+            vision_tab.press('ArrowRight')
             expect(image_tab).to_be_focused()
 
             # The panel stays inside short/zoomed windows without moving the header.

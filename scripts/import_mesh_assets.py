@@ -10,18 +10,24 @@ import psycopg
 from scripts.bundle_generated_examples import EXAMPLES
 from server.config import ROOT, Settings
 from server.mesh_assets import MESH_REFERENCE, MeshStorageError, PostgresMeshStore
+from server.postgres import connect_rds
 
 MIGRATION = ROOT / "server/migrations/002_mesh_assets.sql"
 
 
-def import_bundled_meshes(database_url: str) -> tuple[int, int]:
+def import_bundled_meshes(database_url: str, *, settings: Settings | None = None) -> tuple[int, int]:
     if not database_url:
         raise ValueError("请先设置 BRICK_IT_PARTS_DATABASE_URL。")
-    with psycopg.connect(database_url, connect_timeout=5) as conn:
+    with connect_rds(
+        database_url,
+        settings=settings,
+        statement_timeout_ms=60000,
+        error_label="BRICK_IT_PARTS_DATABASE_URL",
+    ) as conn:
         conn.execute("SELECT pg_advisory_xact_lock(704622, 1)")
         conn.execute(MIGRATION.read_text(encoding="utf-8"))
 
-    store = PostgresMeshStore.for_url(database_url)
+    store = PostgresMeshStore.for_url(database_url, settings=settings)
     part_count = 0
     hashes = set()
     for example in EXAMPLES:
@@ -37,7 +43,8 @@ def import_bundled_meshes(database_url: str) -> tuple[int, int]:
 
 def main() -> int:
     try:
-        parts, unique = import_bundled_meshes(Settings.from_env().parts_database_url)
+        settings = Settings.from_env()
+        parts, unique = import_bundled_meshes(settings.parts_database_url, settings=settings)
     except (MeshStorageError, ValueError, OSError) as exc:
         print(f"网格导入失败：{exc}", file=sys.stderr)
         return 1

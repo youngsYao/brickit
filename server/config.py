@@ -17,11 +17,13 @@ LOCAL_HOSTS = ("localhost", "127.0.0.1", "::1")
 PART_LIMITS = {"small": 80, "medium": 250, "large": 600}
 MAX_CRITIQUE_ROUNDS = 1
 PROVIDERS = {
-    "openai": ("OPENAI_API_KEY",),
+    "openai": ("OPENAI_API_KEY", "MAAS_API_KEY"),
     "anthropic": ("ANTHROPIC_API_KEY",),
     "gemini": ("GEMINI_API_KEY", "GOOGLE_API_KEY"),
     "moonshot": ("MOONSHOT_API_KEY",),
 }
+VALID_DB_SSLMODES = {"disable", "allow", "prefer", "require", "verify-ca", "verify-full"}
+VALID_REASONING_EFFORTS = {"none", "minimal", "low", "medium", "high"}
 
 
 def bounded_env(name: str, default: float, low: float, high: float) -> float:
@@ -68,6 +70,42 @@ def moonshot_reasoning_effort_env() -> str:
     return value
 
 
+def optional_nonnegative_env(name: str) -> float | None:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return None
+    value = float(raw)
+    if not isfinite(value) or value < 0:
+        raise ValueError(f"{name} must be a finite non-negative number")
+    return value
+
+
+def db_sslmode_env() -> str:
+    value = os.environ.get("BRICK_IT_DB_SSLMODE", "").strip().lower()
+    if value and value not in VALID_DB_SSLMODES:
+        raise ValueError(f"BRICK_IT_DB_SSLMODE must be one of {', '.join(sorted(VALID_DB_SSLMODES))}")
+    return value
+
+
+def db_sslrootcert_env() -> str:
+    raw = os.environ.get("BRICK_IT_DB_SSLROOTCERT", "").strip()
+    if not raw:
+        return ""
+    if any(ord(char) < 32 for char in raw):
+        raise ValueError("BRICK_IT_DB_SSLROOTCERT contains invalid control characters")
+    path = Path(raw).expanduser()
+    if not path.is_absolute():
+        path = ROOT / path
+    return str(path.resolve())
+
+
+def reasoning_effort_env() -> str:
+    value = os.environ.get("BRICK_IT_REASONING_EFFORT", "").strip().lower()
+    if value and value not in VALID_REASONING_EFFORTS:
+        raise ValueError(f"BRICK_IT_REASONING_EFFORT must be one of {', '.join(sorted(VALID_REASONING_EFFORTS))}")
+    return value
+
+
 def allowed_hosts_env() -> tuple[str, ...]:
     raw = os.environ.get("BRICK_IT_ALLOWED_HOSTS", "")
     extras = [host.strip().lower() for host in raw.split(",") if host.strip()]
@@ -102,10 +140,22 @@ class Settings:
     image_model: str = ""
     image_api_base: str = ""
     image_timeout: float = 300
+    reference_images_enabled: bool = True
+    vision_model: str = ""
+    vision_api_base: str = ""
+    reasoning_effort: str = ""
+    allow_unpriced_compatible: bool = True
+    compatible_input_cny_per_million: float | None = None
+    compatible_output_cny_per_million: float | None = None
+    compatible_usd_per_cny: float | None = None
     parts_backend: str = "local"
     parts_database_url: str = field(default="", repr=False)
     auth_backend: str = "local"
     auth_database_url: str = field(default="", repr=False)
+    db_sslmode: str = ""
+    db_sslrootcert: str = ""
+    db_connect_timeout: int = 10
+    db_statement_timeout_ms: int = 15000
     secret_key: str = field(default="", repr=False)
     allowed_hosts: tuple[str, ...] = LOCAL_HOSTS
     demo_account_enabled: bool = True
@@ -126,6 +176,16 @@ class Settings:
             raise ValueError("BRICK_IT_AUTH_BACKEND must be local or postgres")
         if self.auth_backend == "postgres" and not (self.auth_database_url or self.parts_database_url):
             raise ValueError("BRICK_IT_AUTH_DATABASE_URL or BRICK_IT_PARTS_DATABASE_URL is required for the postgres auth backend")
+        if self.db_sslmode and self.db_sslmode not in VALID_DB_SSLMODES:
+            raise ValueError(f"BRICK_IT_DB_SSLMODE must be one of {', '.join(sorted(VALID_DB_SSLMODES))}")
+        if self.db_sslrootcert and any(ord(char) < 32 for char in self.db_sslrootcert):
+            raise ValueError("BRICK_IT_DB_SSLROOTCERT contains invalid control characters")
+        if not 1 <= self.db_connect_timeout <= 60:
+            raise ValueError("BRICK_IT_DB_CONNECT_TIMEOUT must be between 1 and 60")
+        if not 1000 <= self.db_statement_timeout_ms <= 120000:
+            raise ValueError("BRICK_IT_DB_STATEMENT_TIMEOUT_MS must be between 1000 and 120000")
+        if self.reasoning_effort and self.reasoning_effort not in VALID_REASONING_EFFORTS:
+            raise ValueError(f"BRICK_IT_REASONING_EFFORT must be one of {', '.join(sorted(VALID_REASONING_EFFORTS))}")
         if not 1 <= self.smtp_port <= 65535:
             raise ValueError("BRICK_IT_SMTP_PORT must be between 1 and 65535")
 
@@ -150,6 +210,8 @@ class Settings:
         auth_database_url = os.environ.get("BRICK_IT_AUTH_DATABASE_URL", "").strip() or parts_database_url
         raw_auth_backend = os.environ.get("BRICK_IT_AUTH_BACKEND", "").strip().lower()
         auth_backend = raw_auth_backend or ("postgres" if parts_backend == "postgres" and auth_database_url else "local")
+        image_model = os.environ.get("BRICK_IT_IMAGE_MODEL", "").strip()
+        reference_images_enabled = boolean_env("BRICK_IT_REFERENCE_IMAGES_ENABLED", bool(image_model))
         return cls(
             records_dir=records,
             model=os.environ.get("BRICKWRIGHT_GENERATION_MODEL", "").strip(),
@@ -167,13 +229,25 @@ class Settings:
             moonshot_usd_per_cny=optional_exchange_rate_env("MOONSHOT_USD_PER_CNY"),
             moonshot_reasoning_effort=moonshot_reasoning_effort_env(),
             moonshot_stream=boolean_env("MOONSHOT_STREAM", False),
-            image_model=os.environ.get("BRICK_IT_IMAGE_MODEL", "").strip(),
+            image_model=image_model,
             image_api_base=os.environ.get("BRICK_IT_IMAGE_API_BASE", "").strip(),
             image_timeout=bounded_env("BRICK_IT_IMAGE_TIMEOUT", 300, 30, 1800),
+            reference_images_enabled=reference_images_enabled,
+            vision_model=os.environ.get("BRICK_IT_VISION_MODEL", "").strip(),
+            vision_api_base=os.environ.get("BRICK_IT_VISION_API_BASE", "").strip(),
+            reasoning_effort=reasoning_effort_env(),
+            allow_unpriced_compatible=boolean_env("BRICK_IT_ALLOW_UNPRICED_COMPATIBLE", True),
+            compatible_input_cny_per_million=optional_nonnegative_env("BRICK_IT_INPUT_CNY_PER_MILLION"),
+            compatible_output_cny_per_million=optional_nonnegative_env("BRICK_IT_OUTPUT_CNY_PER_MILLION"),
+            compatible_usd_per_cny=optional_exchange_rate_env("BRICK_IT_USD_PER_CNY"),
             parts_backend=parts_backend,
             parts_database_url=parts_database_url,
             auth_backend=auth_backend,
             auth_database_url=auth_database_url,
+            db_sslmode=db_sslmode_env(),
+            db_sslrootcert=db_sslrootcert_env(),
+            db_connect_timeout=int(bounded_env("BRICK_IT_DB_CONNECT_TIMEOUT", 10, 1, 60)),
+            db_statement_timeout_ms=int(bounded_env("BRICK_IT_DB_STATEMENT_TIMEOUT_MS", 15000, 1000, 120000)),
             secret_key=os.environ.get("BRICK_IT_SECRET_KEY", "").strip(),
             allowed_hosts=allowed_hosts_env(),
             demo_account_enabled=boolean_env("BRICK_IT_DEMO_ACCOUNT", True),
@@ -193,31 +267,59 @@ class Settings:
             return prefix
         if prefix == "moonshotai":
             return "moonshot"
+        if prefix == "maas":
+            return "openai"
         if self.model.startswith(("gpt-", "o1", "o3", "o4")):
             return "openai"
         if self.model.startswith("claude-"):
             return "anthropic"
         if self.model.startswith("gemini-"):
             return "gemini"
+        if self.model and "/" not in self.model:
+            lowered = self.model.lower()
+            if lowered.startswith(("deepseek", "qwen", "glm")) or any(
+                os.environ.get(key, "").strip()
+                for key in ("OPENAI_API_BASE", "OPENAI_BASE_URL", "MAAS_API_BASE", "MAAS_API_KEY")
+            ):
+                return "openai"
         return ""
 
     def capabilities(self) -> dict:
         return self._compute_capabilities()
 
-    def capabilities_with_keys(self, *, has_builder_key: bool | None = None, has_image_key: bool | None = None) -> dict:
-        if has_builder_key is None and has_image_key is None:
+    def capabilities_with_keys(
+        self,
+        *,
+        has_builder_key: bool | None = None,
+        has_image_key: bool | None = None,
+        has_vision_key: bool | None = None,
+    ) -> dict:
+        if has_builder_key is None and has_image_key is None and has_vision_key is None:
             return self.capabilities()
-        return self._compute_capabilities(has_builder_key=has_builder_key, has_image_key=has_image_key)
+        return self._compute_capabilities(
+            has_builder_key=has_builder_key,
+            has_image_key=has_image_key,
+            has_vision_key=has_vision_key,
+        )
 
-    def _compute_capabilities(self, *, has_builder_key: bool | None = None, has_image_key: bool | None = None) -> dict:
+    def _compute_capabilities(
+        self,
+        *,
+        has_builder_key: bool | None = None,
+        has_image_key: bool | None = None,
+        has_vision_key: bool | None = None,
+    ) -> dict:
         reference = self.reference_capabilities(has_image_key=has_image_key)
         result = {"available": False, "reason": "", "referenceImages": reference}
         if self.provider:
             result["provider"] = self.provider
+        if self.vision_model:
+            result["visionModel"] = self.vision_model.removeprefix("openai/").removeprefix("maas/")
         builder_key_ok = (
             has_builder_key if has_builder_key is not None
             else (bool(self.provider) and any(os.environ.get(key, "").strip() for key in PROVIDERS[self.provider]))
         )
+        vision_reason = self._vision_config_reason(builder_key_ok=builder_key_ok, has_vision_key=has_vision_key)
         if not self.model:
             result["reason"] = "尚未配置生成模型。请通过右上角的 AI 模型设置完成配置。"
         elif not self.provider:
@@ -226,6 +328,8 @@ class Settings:
             result["reason"] = "尚未配置 API Key，请通过右上角的 AI 模型设置填写。"
         elif self.provider == "moonshot" and self._moonshot_config_reason():
             result["reason"] = self._moonshot_config_reason()
+        elif vision_reason:
+            result["reason"] = vision_reason
         elif find_spec("brickwright") is None or find_spec("bricklayer") is None:
             result["reason"] = "尚未安装 BrickWright。请运行 uv sync 安装后端依赖。"
         else:
@@ -243,7 +347,49 @@ class Settings:
             result.update(available=False, reason=reference["reason"])
         return result
 
+    def _vision_config_reason(self, *, builder_key_ok: bool, has_vision_key: bool | None = None) -> str:
+        if not self.vision_model:
+            return ""
+        from .ai_settings import normalize_base_url
+
+        if self.vision_api_base:
+            try:
+                normalized_vision_base = normalize_base_url(self.vision_api_base)
+            except ValueError:
+                return "请为视觉模型配置有效的服务地址（BRICK_IT_VISION_API_BASE）。"
+        else:
+            normalized_vision_base = ""
+
+        if has_vision_key is not None:
+            vision_key_ok = has_vision_key
+        else:
+            explicit_key = bool(os.environ.get("BRICK_IT_VISION_API_KEY", "").strip())
+            builder_base_raw = (
+                os.environ.get("OPENAI_BASE_URL", "").strip()
+                or os.environ.get("OPENAI_API_BASE", "").strip()
+                or os.environ.get("MAAS_API_BASE", "").strip()
+            )
+            try:
+                normalized_builder_base = normalize_base_url(builder_base_raw) if builder_base_raw else ""
+            except ValueError:
+                normalized_builder_base = ""
+            same_base = (not normalized_vision_base) or (normalized_vision_base == normalized_builder_base)
+            vision_key_ok = explicit_key or (builder_key_ok and same_base)
+
+        if not vision_key_ok:
+            return "尚未配置视觉模型 API Key，请设置 BRICK_IT_VISION_API_KEY 或在 AI 模型设置中填写。"
+        return ""
+
     def reference_capabilities(self, *, has_image_key: bool | None = None) -> dict:
+        if not self.reference_images_enabled:
+            return {
+                "enabled": False,
+                "available": False,
+                "featureDisabled": True,
+                "model": "",
+                "reason": "",
+                "views": ["front", "side", "rear", "perspective"],
+            }
         enabled = bool(self.image_model)
         reason = ""
         if enabled:

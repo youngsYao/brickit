@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import logging
 import re
+from typing import TYPE_CHECKING
 
 import psycopg
-from psycopg.conninfo import conninfo_to_dict
-from psycopg_pool import ConnectionPool
 
 from .jobs import ServiceError
 from .parts import PART_ID_PREFIX, catalogue_page, normalize_search, part_metadata
+from .postgres import create_rds_pool
+
+if TYPE_CHECKING:
+    from .config import Settings
 
 LOGGER = logging.getLogger(__name__)
 SEARCH_WORDS = re.compile(r"[a-z0-9]+")
@@ -67,14 +70,13 @@ def search_terms(text: str) -> str:
 
 
 class PostgresCatalogue:
-    def __init__(self, database_url: str):
-        try:
-            connection_options = conninfo_to_dict(database_url).get("options", "")
-        except psycopg.Error:
-            raise ValueError("BRICK_IT_PARTS_DATABASE_URL is not a valid PostgreSQL connection string") from None
-        self.pool = ConnectionPool(
-            database_url, min_size=1, max_size=4, timeout=3, open=False,
-            kwargs={"connect_timeout": 3, "options": f"{connection_options} -c statement_timeout=5000".strip()},
+    def __init__(self, database_url: str, *, settings: Settings | None = None):
+        self.pool = create_rds_pool(
+            database_url,
+            settings=settings,
+            min_size=1,
+            max_size=4,
+            error_label="BRICK_IT_PARTS_DATABASE_URL",
         )
 
     def open(self) -> None:

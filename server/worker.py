@@ -16,7 +16,14 @@ from pathlib import Path
 
 from .config import MAX_CRITIQUE_ROUNDS, PART_LIMITS, Settings
 from .exporter import ExportRejected, export_project
-from .providers import ProviderBudgetExceeded, ProviderRateLimited, ProviderRequestTimeout, safe_failure_details, worker_completion_provider
+from .providers import (
+    ProviderBudgetExceeded,
+    ProviderRateLimited,
+    ProviderRequestTimeout,
+    is_native_openai_reasoning_model,
+    safe_failure_details,
+    worker_completion_provider,
+)
 from .resume import ResumeRejected, resume_conversation
 from .storage import atomic_json
 from .reference_images import ReferenceImageError, generate_references
@@ -66,7 +73,7 @@ def prepare_reference(job_dir: Path, request: dict, settings: Settings) -> tuple
         if not (job_dir / "reference.png").is_file():
             raise ReferenceImageError("REFERENCE_MISSING", "多视角参考图不完整，请重新生成。")
         return job_dir / "reference.png", metadata
-    if settings.image_model and not (job_dir / "resume.json").exists():
+    if settings.reference_images_enabled and settings.image_model and not (job_dir / "resume.json").exists():
         emit("referencing", "正在生成正面、侧面、背面和透视参考图。")
         metadata = generate_references(job_dir, request, settings)
         emit("referencing", "四视角参考图已完成，即将开始积木建模。")
@@ -85,19 +92,50 @@ def verify_completed_run(record, report) -> None:
         raise ExportRejected("BUDGET_EXCEEDED", "已达到生成预算，未把未完成结果作为模型导入。")
     if report.stop_reason is not StopReason.FINALIZED or not report.succeeded or not meta.finalized:
         raise ExportRejected("GENERATION_INCOMPLETE", "AI 未能在限制内完成并通过校验，请换用更清晰的照片或更小尺寸。")
-    if report.usage.cost_usd is None or report.critique_rounds < 1 or not record.render_path.is_file():
+    missing_usage = report.usage.cost_usd is None and (report.usage.total_tokens or 0) <= 0
+    if missing_usage or report.critique_rounds < 1 or not record.render_path.is_file():
         raise ExportRejected("INCOMPLETE_FEEDBACK", "生成结果缺少完整的渲染反馈或用量记录，未作为完成模型导入。")
     if record.source_sha256 != report.source_sha256:
         raise ExportRejected("SOURCE_CHANGED", "模型源文件在校验后发生变化，请重新生成。")
+
+
+def _normalize_sdk_model(model: str, provider: str) -> str:
+    cleaned = model.strip()
+    if not cleaned:
+        return ""
+    if cleaned.startswith("maas/"):
+        return "openai/" + cleaned[len("maas/"):]
+    if provider == "openai" and "/" not in cleaned:
+        return "openai/" + cleaned
+    return cleaned
 
 
 def agent_config(job_dir: Path, settings: Settings):
     """Translate explicit unlimited settings without inventing a larger cap."""
     from brickwright.config import Config, Effort
 
+    sdk_model = _normalize_sdk_model(settings.model, settings.provider)
+    vision_model = _normalize_sdk_model(settings.vision_model, "openai") if settings.vision_model else None
+
+    if settings.provider == "moonshot":
+        effort = Effort(settings.moonshot_reasoning_effort)
+    elif settings.provider == "openai":
+        if settings.reasoning_effort:
+            effort = Effort(settings.reasoning_effort)
+        else:
+            effort = Effort.HIGH if is_native_openai_reasoning_model(sdk_model) else Effort.NONE
+    else:
+        effort = Effort.HIGH
+
+    vision_effort = (
+        Effort.HIGH if (vision_model and is_native_openai_reasoning_model(vision_model))
+        else Effort.NONE if vision_model
+        else None
+    )
+
     return Config(
-        records_dir=job_dir / "sdk", model=settings.model,
-        effort=Effort(settings.moonshot_reasoning_effort) if settings.provider == "moonshot" else Effort.HIGH,
+        records_dir=job_dir / "sdk", model=sdk_model,
+        effort=effort,
         max_cost=settings.max_cost if settings.max_cost is not None else float("inf"),
         max_turns=settings.max_turns, max_validations=settings.max_validations,
         request_timeout=settings.request_timeout,
@@ -107,13 +145,28 @@ def agent_config(job_dir: Path, settings: Settings):
         # renders the final source without starting another critique round.
         subagents_enabled=False, max_critique_rounds=MAX_CRITIQUE_ROUNDS,
         max_viewpoint_iterations=settings.max_viewpoint_iterations,
+        viewpoint_model=vision_model,
+        viewpoint_effort=vision_effort,
+        critique_model=vision_model,
+        critique_effort=vision_effort,
     )
 
 
 def generation_settings(settings: Settings) -> dict:
     """Keep the actual controls reviewable with JSON null for unlimited limits."""
+    effective_effort = (
+        settings.moonshot_reasoning_effort
+        if settings.provider == "moonshot"
+        else (
+            settings.reasoning_effort
+            or ("high" if is_native_openai_reasoning_model(settings.model) else "none")
+        )
+        if settings.provider == "openai"
+        else "high"
+    )
+    use_references = settings.reference_images_enabled and bool(settings.image_model)
     return {
-        "reasoningEffort": settings.moonshot_reasoning_effort if settings.provider == "moonshot" else "high",
+        "reasoningEffort": effective_effort,
         "maxOutputTokens": settings.moonshot_max_output_tokens if settings.provider == "moonshot" else None,
         "streaming": settings.moonshot_stream if settings.provider == "moonshot" else settings.openai_stream if settings.provider == "openai" else False,
         "budgetUsd": settings.max_cost,
@@ -125,8 +178,9 @@ def generation_settings(settings: Settings) -> dict:
         "maxValidations": settings.max_validations or None,
         "maxCritiqueRounds": MAX_CRITIQUE_ROUNDS,
         "maxViewpointIterations": settings.max_viewpoint_iterations,
-        "referenceImageModel": settings.image_model or None,
-        "referenceImageTimeoutSeconds": settings.image_timeout if settings.image_model else None,
+        "visionModel": settings.vision_model or None,
+        "referenceImageModel": settings.image_model if use_references else None,
+        "referenceImageTimeoutSeconds": settings.image_timeout if use_references else None,
     }
 
 

@@ -8,8 +8,11 @@ run. OpenAI keeps the original completion seam with explicit HTTP timeouts.
 from __future__ import annotations
 
 import copy
+import hashlib
 import importlib
+import json
 import os
+import re
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -501,6 +504,107 @@ def openai_stream_completion(**kwargs: Any) -> Any:
     return response
 
 
+def is_native_openai_reasoning_model(model: str) -> bool:
+    """Return True only for OpenAI native reasoning models that accept reasoning_effort."""
+    name = model.strip()
+    for prefix in ("openai/responses/", "openai/", "maas/"):
+        if name.startswith(prefix):
+            name = name[len(prefix):]
+    return name.startswith(("gpt-6", "gpt-5", "o1", "o3", "o4"))
+
+
+def _normalize_openai_compatible_model(model: str) -> str:
+    cleaned = model.strip()
+    if cleaned.startswith("maas/"):
+        return "openai/" + cleaned[len("maas/"):]
+    if cleaned and "/" not in cleaned:
+        return "openai/" + cleaned
+    return cleaned
+
+
+def _is_default_openai_host(api_base: str) -> bool:
+    if not api_base:
+        return True
+    host = (urlsplit(api_base).hostname or "").lower().rstrip(".")
+    return host in {"", "api.openai.com"}
+
+
+def normalize_critique_json_content(text: str) -> str:
+    """Extract a valid critique JSON object if a VLM wraps it in markdown fences or prose."""
+    stripped = text.strip()
+    if not stripped:
+        return text
+
+    def _valid_critique_dict(obj: Any) -> bool:
+        return (
+            isinstance(obj, dict)
+            and isinstance(obj.get("differences_description"), str)
+            and isinstance(obj.get("done"), bool)
+        )
+
+    try:
+        parsed = json.loads(stripped)
+        if _valid_critique_dict(parsed):
+            return stripped
+    except ValueError:
+        pass
+
+    fenced = re.findall(r"```(?:json)?\s*([\s\S]*?)```", stripped, flags=re.IGNORECASE)
+    for block in fenced:
+        candidate = block.strip()
+        try:
+            parsed = json.loads(candidate)
+            if _valid_critique_dict(parsed):
+                return json.dumps(parsed, ensure_ascii=False)
+        except ValueError:
+            continue
+
+    decoder = json.JSONDecoder()
+    idx = 0
+    while idx < len(stripped):
+        start = stripped.find("{", idx)
+        if start < 0:
+            break
+        try:
+            parsed, end = decoder.raw_decode(stripped, start)
+        except ValueError:
+            idx = start + 1
+            continue
+        if _valid_critique_dict(parsed):
+            return json.dumps(parsed, ensure_ascii=False)
+        idx = max(end, start + 1)
+    return text
+
+
+@dataclass(frozen=True)
+class CompatiblePricing:
+    """Optional custom token pricing for OpenAI-compatible / Huawei Cloud MaaS models."""
+
+    input_cny_per_million: float
+    output_cny_per_million: float
+    usd_per_cny: float
+
+    @classmethod
+    def from_settings(cls, settings: Settings) -> CompatiblePricing | None:
+        inp = settings.compatible_input_cny_per_million
+        out = settings.compatible_output_cny_per_million
+        rate = settings.compatible_usd_per_cny
+        if inp is None or out is None or rate is None:
+            return None
+        if not (isfinite(inp) and isfinite(out) and isfinite(rate) and inp >= 0 and out >= 0 and 0 < rate <= 1):
+            return None
+        return cls(inp, out, rate)
+
+    def response_cost(self, response: Any) -> float | None:
+        usage = getattr(response, "usage", None)
+        prompt = _token_count(getattr(usage, "prompt_tokens", None))
+        output = _token_count(getattr(usage, "completion_tokens", None))
+        if prompt is None or prompt == 0 or output is None:
+            return None
+        cny = (prompt * self.input_cny_per_million + output * self.output_cny_per_million) / 1_000_000
+        return cny * self.usd_per_cny
+
+
 @dataclass
 class OpenAIAccounting:
     """Standard-model estimates, never a claim about a proxy's actual bill."""
@@ -508,9 +612,16 @@ class OpenAIAccounting:
     known_estimated_cost_usd: float = 0
     responses: int = 0
     unknown_responses: int = 0
+    unpriced_metered_responses: int = 0
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    vision_responses: int = 0
     failed_attempts: int = 0
     server_error_retries: int = 0
     last_failure: dict[str, Any] | None = None
+    pricing: CompatiblePricing | None = None
+    allow_unpriced: bool = False
+    max_cost_unlimited: bool = False
 
     def ensure_budget(self, max_cost_usd: float | None) -> None:
         if self.unknown_responses or (max_cost_usd is not None and self.failed_attempts):
@@ -518,19 +629,58 @@ class OpenAIAccounting:
         if max_cost_usd is not None and self.known_estimated_cost_usd >= max_cost_usd:
             raise ProviderBudgetExceeded("OpenAI generation estimate budget has been reached")
 
-    def record(self, response: Any) -> None:
+    def record(self, response: Any, *, allow_unpriced: bool | None = None) -> None:
         self.responses += 1
-        cost = (getattr(response, "_hidden_params", None) or {}).get("response_cost")
+        usage = getattr(response, "usage", None)
+        prompt = _token_count(getattr(usage, "prompt_tokens", None))
+        output = _token_count(getattr(usage, "completion_tokens", None))
+        if prompt is not None:
+            self.prompt_tokens += prompt
+        if output is not None:
+            self.completion_tokens += output
+
+        hidden = getattr(response, "_hidden_params", None)
+        cost = (hidden or {}).get("response_cost") if isinstance(hidden, dict) else None
+        if cost is None and self.pricing is not None:
+            computed = self.pricing.response_cost(response)
+            if computed is not None:
+                if not isinstance(hidden, dict):
+                    hidden = {}
+                    response._hidden_params = hidden
+                hidden["response_cost"] = computed
+                cost = computed
+
         if isinstance(cost, (float, int)) and not isinstance(cost, bool) and isfinite(cost) and cost >= 0:
             self.known_estimated_cost_usd += cost
-        else:
-            self.unknown_responses += 1
+            return
+
+        can_accept_unpriced = self.max_cost_unlimited or (self.allow_unpriced if allow_unpriced is None else allow_unpriced)
+        if can_accept_unpriced and prompt is not None and prompt > 0 and output is not None:
+            self.unpriced_metered_responses += 1
+            if not isinstance(hidden, dict):
+                hidden = {}
+                response._hidden_params = hidden
+            # Keep BrickWright's internal RunTracker unblocked across multi-turn
+            # builder/viewpoint/critique loops while snapshot() reports actualCostUsd=None.
+            hidden["response_cost"] = 0.0
+            return
+
+        self.unknown_responses += 1
 
     def snapshot(self) -> dict[str, Any]:
-        estimate_complete = self.unknown_responses == 0 and self.failed_attempts == 0
-        return {
+        estimate_complete = (
+            self.unknown_responses == 0
+            and self.unpriced_metered_responses == 0
+            and self.failed_attempts == 0
+        )
+        basis = (
+            "Metered token usage; custom OpenAI-compatible model price unverified"
+            if self.unpriced_metered_responses
+            else "LiteLLM standard model catalog; provider billing unverified"
+        )
+        result: dict[str, Any] = {
             "currency": "USD", "usdIsEstimate": True,
-            "pricingBasis": "LiteLLM standard model catalog; provider billing unverified",
+            "pricingBasis": basis,
             "actualCostUsd": None,
             "estimatedCostUsd": self.known_estimated_cost_usd if estimate_complete else None,
             "knownEstimatedCostUsd": self.known_estimated_cost_usd,
@@ -544,11 +694,17 @@ class OpenAIAccounting:
             "usageCostScope": "successful_responses",
             "lastFailure": self.last_failure,
         }
+        if self.unpriced_metered_responses or self.vision_responses:
+            result["unpricedMeteredResponses"] = self.unpriced_metered_responses
+            result["totalTokens"] = self.prompt_tokens + self.completion_tokens
+            result["visionResponses"] = self.vision_responses
+        return result
 
 
 def openai_completion(
     settings: Settings, *, complete: Callable[..., Any], accounting: OpenAIAccounting,
     on_wait: Callable[[float], None] | None = None, sleep: Callable[[float], None] | None = None,
+    agent: str = "loop",
 ) -> Callable[..., Any]:
     """Retry discarded failed requests only for an explicitly unlimited budget."""
     sleep = sleep if sleep is not None else time.sleep
@@ -557,13 +713,45 @@ def openai_completion(
         # Disable nested client retries: this adapter owns and counts every
         # possible paid attempt, including failures midway through a stream.
         routed = {**kwargs, "num_retries": 0, "max_retries": 0}
+        target_model = _normalize_openai_compatible_model(str(routed.get("model") or settings.model))
+        if target_model:
+            routed["model"] = target_model
+        native_reasoning = is_native_openai_reasoning_model(target_model)
+        if not native_reasoning:
+            if not settings.reasoning_effort or settings.reasoning_effort == "none":
+                routed.pop("reasoning_effort", None)
+            else:
+                routed["reasoning_effort"] = settings.reasoning_effort
+                allowed = list(routed.get("allowed_openai_params") or [])
+                if "reasoning_effort" not in allowed:
+                    allowed.append("reasoning_effort")
+                routed["allowed_openai_params"] = allowed
+            if routed.get("response_format") is not None and not isinstance(routed["response_format"], dict):
+                routed["response_format"] = {"type": "json_object"}
+
         retries = 0
+        stripped_reasoning = False
+        stripped_response_format = False
         while True:
             accounting.ensure_budget(settings.max_cost)
             try:
                 response = complete(**copy.deepcopy(routed))
             except Exception as exc:
                 failure = safe_failure_details(exc)
+                if not native_reasoning and failure["statusCode"] == 400:
+                    lowered = str(exc).lower()
+                    if (
+                        "reasoning_effort" in routed
+                        and not stripped_reasoning
+                        and any(tok in lowered for tok in ("reasoning_effort", "unknown", "extra", "invalid", "unrecognized"))
+                    ):
+                        routed.pop("reasoning_effort", None)
+                        stripped_reasoning = True
+                        continue
+                    if "response_format" in routed and not stripped_response_format and agent == "critique":
+                        routed.pop("response_format", None)
+                        stripped_response_format = True
+                        continue
                 accounting.failed_attempts += 1
                 accounting.last_failure = failure
                 if settings.max_cost is None and failure["statusCode"] in RETRYABLE_SERVER_STATUSES and retries < MAX_SERVER_ERROR_RETRIES:
@@ -575,10 +763,213 @@ def openai_completion(
                     sleep(wait)
                     continue
                 raise
+            if agent == "critique":
+                choices = getattr(response, "choices", None) or []
+                if choices:
+                    msg = getattr(choices[0], "message", None)
+                    content = getattr(msg, "content", None)
+                    if isinstance(content, str):
+                        msg.content = normalize_critique_json_content(content)
             accounting.record(response)
             return response
 
     return call
+
+
+VISION_REFERENCE_PROMPT = (
+    "You are an expert LEGO architectural analyst preparing a build specification for a "
+    "code-writing LEGO engineer who cannot see images directly. Analyze the attached reference "
+    "photograph (and user request) in precise, concrete structural detail:\n"
+    "1. Subject identity and overall 3D silhouette.\n"
+    "2. Approximate proportions (width : depth : height in LEGO studs/plates) and symmetry axes.\n"
+    "3. Vertical layer-by-layer breakdown from ground foundation to roof/top features.\n"
+    "4. Distinctive architectural/geometric elements (arches, columns, windows, sloped roofs, eaves, recesses, bases).\n"
+    "5. Exact dominant and accent color mapping (using standard LEGO color names).\n"
+    "6. Conservative inference for unseen rear/side faces so the model forms one coherent 3D object.\n"
+    "Be thorough, concise, and factual."
+)
+
+VISION_RENDER_COMPARE_PROMPT = (
+    "You are an expert LEGO visual inspector assisting a code-writing LEGO engineer who cannot "
+    "see images directly. You are given:\n"
+    "1. The target reference image.\n"
+    "2. A newly rendered multi-view image of the engineer's current LEGO build.\n"
+    "Compare the current LEGO build against the target reference. Report concretely:\n"
+    "- Overall silhouette, orientation, and proportions (what matches vs what is too tall/wide/thin).\n"
+    "- Missing, misaligned, or inaccurate structural details (roof shape, arches, windows, pillars, base).\n"
+    "- Color mismatches.\n"
+    "- Specific, actionable next code edits needed, or state clearly if the visual appearance closely matches "
+    "and is ready to finalize."
+)
+
+
+class VisionBridge:
+    """Translate image_url blocks in builder messages using a dedicated VLM (Route B)."""
+
+    def __init__(
+        self,
+        *,
+        vision_model: str,
+        vision_complete: Callable[..., Any],
+        accounting: OpenAIAccounting,
+        vision_api_base: str = "",
+        vision_api_key: str = "",
+        cache_path: Path | None = None,
+    ):
+        self.vision_model = _normalize_openai_compatible_model(vision_model)
+        self.vision_complete = vision_complete
+        self.accounting = accounting
+        self.vision_api_base = vision_api_base
+        self.vision_api_key = vision_api_key
+        self.cache_path = cache_path
+        self._cache: dict[str, str] = self._load_cache()
+
+    def _load_cache(self) -> dict[str, str]:
+        if self.cache_path is None or not self.cache_path.is_file():
+            return {}
+        try:
+            data = json.loads(self.cache_path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return {str(k): str(v) for k, v in data.items() if isinstance(k, str) and isinstance(v, str)}
+        except (OSError, ValueError):
+            pass
+        return {}
+
+    def _save_cache(self) -> None:
+        if self.cache_path is None:
+            return
+        from .storage import atomic_json
+
+        atomic_json(self.cache_path, self._cache)
+        self.cache_path.chmod(0o600)
+
+    def _describe_image(
+        self,
+        *,
+        image_block: dict[str, Any],
+        reference_block: dict[str, Any] | None,
+        context_text: str,
+        timeout: Any,
+    ) -> str:
+        is_reference = reference_block is None
+        if is_reference:
+            user_content: list[dict[str, Any]] = [
+                {"type": "text", "text": f"Target subject request:\n{context_text or 'Match the uploaded photograph.'}"},
+                image_block,
+            ]
+            system_prompt = VISION_REFERENCE_PROMPT
+            prefix = "[Vision Reference Blueprint]\n"
+        else:
+            user_content = [
+                {"type": "text", "text": "Target reference image:"},
+                reference_block,
+                {"type": "text", "text": "Current rendered LEGO build views to inspect:"},
+                image_block,
+            ]
+            system_prompt = VISION_RENDER_COMPARE_PROMPT
+            prefix = "[Vision Render Inspection]\n"
+
+        call_kwargs: dict[str, Any] = {
+            "model": self.vision_model,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_content},
+            ],
+            "timeout": timeout,
+        }
+        if self.vision_api_base:
+            call_kwargs["api_base"] = self.vision_api_base
+        if self.vision_api_key:
+            call_kwargs["api_key"] = self.vision_api_key
+
+        response = self.vision_complete(**call_kwargs)
+        self.accounting.vision_responses += 1
+        choices = getattr(response, "choices", None) or []
+        text = ""
+        if choices:
+            text = (getattr(getattr(choices[0], "message", None), "content", None) or "").strip()
+        if not text:
+            text = "The reference image was inspected; proceed with balanced proportions matching the prompt."
+        return prefix + text
+
+    def translate_builder_messages(self, messages: list[dict[str, Any]], *, timeout: Any) -> list[dict[str, Any]]:
+        """Return a deep-copied text-only message list for text/code builder models."""
+        copied = copy.deepcopy(messages)
+        reference_block: dict[str, Any] | None = None
+        reference_digest: str | None = None
+
+        for message in copied:
+            content = message.get("content")
+            if not isinstance(content, list):
+                continue
+            text_parts = [
+                str(item.get("text", "")).strip()
+                for item in content
+                if isinstance(item, dict) and item.get("type") == "text" and item.get("text")
+            ]
+            context_text = "\n".join(text_parts)
+            new_content: list[dict[str, Any]] = []
+            for item in content:
+                if not (isinstance(item, dict) and item.get("type") == "image_url"):
+                    new_content.append(item)
+                    continue
+                url = str((item.get("image_url") or {}).get("url") or "")
+                digest = hashlib.sha256(url.encode("utf-8")).hexdigest()
+                if reference_block is None:
+                    reference_block = copy.deepcopy(item)
+                    reference_digest = digest
+                    compare_ref = None
+                else:
+                    compare_ref = None if digest == reference_digest else reference_block
+                cached = self._cache.get(digest)
+                if cached is None:
+                    cached = self._describe_image(
+                        image_block=item,
+                        reference_block=compare_ref,
+                        context_text=context_text,
+                        timeout=timeout,
+                    )
+                    self._cache[digest] = cached
+                    self._save_cache()
+                new_content.append({"type": "text", "text": cached})
+            if new_content and all(isinstance(part, dict) and part.get("type") == "text" for part in new_content):
+                message["content"] = "\n\n".join(str(part.get("text", "")) for part in new_content if part.get("text"))
+            else:
+                message["content"] = new_content
+        return copied
+
+
+def _resolve_openai_endpoints(settings: Settings) -> tuple[str, str, str, str]:
+    from .ai_settings import HUAWEICLOUD_MAAS_DEFAULT_BASE, normalize_base_url
+
+    raw_builder_base = (
+        os.environ.get("OPENAI_BASE_URL", "").strip()
+        or os.environ.get("OPENAI_API_BASE", "").strip()
+        or os.environ.get("MAAS_API_BASE", "").strip()
+        or (HUAWEICLOUD_MAAS_DEFAULT_BASE if settings.model.startswith("maas/") or os.environ.get("MAAS_API_KEY", "").strip() else "")
+    )
+    builder_base = ""
+    if raw_builder_base:
+        try:
+            builder_base = normalize_base_url(raw_builder_base)
+        except ValueError:
+            builder_base = raw_builder_base
+    builder_key = (
+        os.environ.get("OPENAI_API_KEY", "").strip()
+        or os.environ.get("MAAS_API_KEY", "").strip()
+    )
+
+    raw_vision_base = settings.vision_api_base or os.environ.get("BRICK_IT_VISION_API_BASE", "").strip() or builder_base
+    vision_base = ""
+    if raw_vision_base:
+        try:
+            vision_base = normalize_base_url(raw_vision_base)
+        except ValueError:
+            vision_base = raw_vision_base
+    vision_key = os.environ.get("BRICK_IT_VISION_API_KEY", "").strip()
+    if not vision_key and vision_base == builder_base:
+        vision_key = builder_key
+    return builder_base, builder_key, vision_base, vision_key
 
 
 @contextmanager
@@ -590,11 +981,31 @@ def worker_completion_provider(
     if settings.provider not in {"moonshot", "openai"}:
         yield None
         return
-    accounting = MoonshotAccounting(MoonshotPricing.from_settings(settings)) if settings.provider == "moonshot" else OpenAIAccounting()
+
+    builder_base = builder_key = vision_base = vision_key = ""
+    if settings.provider == "openai":
+        builder_base, builder_key, vision_base, vision_key = _resolve_openai_endpoints(settings)
+        allow_unpriced = settings.max_cost is None or (
+            settings.allow_unpriced_compatible
+            and (
+                not _is_default_openai_host(builder_base)
+                or (bool(settings.vision_model) and not _is_default_openai_host(vision_base))
+                or not is_native_openai_reasoning_model(settings.model)
+            )
+        )
+        accounting: MoonshotAccounting | OpenAIAccounting = OpenAIAccounting(
+            pricing=CompatiblePricing.from_settings(settings),
+            allow_unpriced=allow_unpriced,
+            max_cost_unlimited=(settings.max_cost is None),
+        )
+    else:
+        accounting = MoonshotAccounting(MoonshotPricing.from_settings(settings))
+
     provider_complete = (
         moonshot_completion(settings, accounting=accounting, checkpoint_path=checkpoint_path, on_wait=on_wait)
         if settings.provider == "moonshot" else None
     )
+    vision_model_full = _normalize_openai_compatible_model(settings.vision_model) if settings.vision_model else ""
     originals: list[tuple[Any, Callable[..., Any]]] = []
     try:
         for name in ("loop", "critique", "viewpoint"):
@@ -604,10 +1015,38 @@ def worker_completion_provider(
 
             def factory(original=original, agent=name):
                 fallback = original()
+                base_transport = openai_stream_completion if settings.openai_stream else fallback
                 openai_complete = (
-                    openai_completion(settings, complete=openai_stream_completion if settings.openai_stream else fallback,
-                                      accounting=accounting, on_wait=on_wait)
+                    openai_completion(
+                        settings,
+                        complete=base_transport,
+                        accounting=accounting,
+                        on_wait=on_wait,
+                        agent=agent,
+                    )
                     if settings.provider == "openai" else None
+                )
+                vision_bridge = (
+                    VisionBridge(
+                        vision_model=vision_model_full,
+                        vision_complete=openai_completion(
+                            settings,
+                            complete=fallback,
+                            accounting=accounting,
+                            on_wait=on_wait,
+                            agent="vision",
+                        ),
+                        accounting=accounting,
+                        vision_api_base=vision_base,
+                        vision_api_key=vision_key,
+                        cache_path=(
+                            checkpoint_path.with_name("vision-cache.json")
+                            if checkpoint_path is not None
+                            else None
+                        ),
+                    )
+                    if settings.provider == "openai" and agent == "loop" and vision_model_full
+                    else None
                 )
 
                 def complete(**kwargs: Any) -> Any:
@@ -630,11 +1069,31 @@ def worker_completion_provider(
                         # None is treated as "use the client default" by both
                         # LiteLLM and OpenAI. A Timeout object survives the GPT-6
                         # Responses bridge and disables every HTTP phase.
-                        kwargs["timeout"] = (
+                        timeout_value = (
                             httpx.Timeout(None) if settings.request_timeout is None
                             else settings.request_timeout
                         )
-                        return openai_complete(**kwargs)
+                        call_kwargs = dict(kwargs)
+                        call_kwargs["timeout"] = timeout_value
+
+                        if agent in {"critique", "viewpoint"} and vision_model_full:
+                            call_kwargs["model"] = vision_model_full
+                            if vision_base and "api_base" not in call_kwargs:
+                                call_kwargs["api_base"] = vision_base
+                            if vision_key and "api_key" not in call_kwargs:
+                                call_kwargs["api_key"] = vision_key
+                        else:
+                            if builder_base and "api_base" not in call_kwargs:
+                                call_kwargs["api_base"] = builder_base
+                            if builder_key and "api_key" not in call_kwargs:
+                                call_kwargs["api_key"] = builder_key
+                            if vision_bridge is not None and isinstance(call_kwargs.get("messages"), list):
+                                call_kwargs["messages"] = vision_bridge.translate_builder_messages(
+                                    call_kwargs["messages"],
+                                    timeout=timeout_value,
+                                )
+
+                        return openai_complete(**call_kwargs)
                     return fallback(**kwargs)
 
                 return complete

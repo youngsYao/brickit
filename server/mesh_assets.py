@@ -10,11 +10,16 @@ import struct
 from collections.abc import Callable
 from contextlib import AbstractContextManager, contextmanager
 from functools import partial
+from typing import TYPE_CHECKING
 
 import psycopg
 from psycopg.types.json import Jsonb
 
 from .exporter import MAX_MESH_VALUES, SDK_COMMIT
+from .postgres import connect_rds
+
+if TYPE_CHECKING:
+    from .config import Settings
 
 LOGGER = logging.getLogger(__name__)
 MESH_REFERENCE = "meshSha256"
@@ -62,20 +67,40 @@ def decode_mesh(payload: bytes) -> dict:
 
 
 class PostgresMeshStore:
-    def __init__(self, connect: Callable[[], AbstractContextManager[psycopg.Connection]]):
+    def __init__(
+        self,
+        connect: Callable[[], AbstractContextManager[psycopg.Connection]],
+        *,
+        statement_timeout_ms: int = 15000,
+    ):
         self.connect = connect
+        self.statement_timeout_ms = max(1000, int(statement_timeout_ms))
 
     @classmethod
-    def for_url(cls, database_url: str) -> PostgresMeshStore | None:
-        return cls(partial(psycopg.connect, database_url, connect_timeout=3)) if database_url else None
+    def for_url(cls, database_url: str, *, settings: Settings | None = None) -> PostgresMeshStore | None:
+        if not database_url:
+            return None
+        timeout_ms = settings.db_statement_timeout_ms if settings is not None else 15000
+        # Keep connection string parsing lazy so switching back to local parts
+        # with a stale URL never fails application startup.
+        return cls(
+            partial(
+                connect_rds,
+                database_url,
+                settings=settings,
+                statement_timeout_ms=timeout_ms,
+                error_label="BRICK_IT_PARTS_DATABASE_URL",
+            ),
+            statement_timeout_ms=timeout_ms,
+        )
 
     @contextmanager
     def _transaction(self):
         try:
             with self.connect() as conn:
-                conn.execute("SET LOCAL statement_timeout = '5s'")
+                conn.execute(f"SET LOCAL statement_timeout = '{self.statement_timeout_ms}ms'")
                 yield conn
-        except psycopg.Error as exc:
+        except (psycopg.Error, ValueError) as exc:
             raise MeshStorageError(f"PostgreSQL mesh access failed ({type(exc).__name__})") from None
 
     def reference_project(self, project: dict) -> dict:

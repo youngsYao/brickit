@@ -38,8 +38,15 @@ CREATE TABLE IF NOT EXISTS brick_it_auth.user_ai_settings (
     builder_base_url text NOT NULL DEFAULT '',
     builder_model text NOT NULL DEFAULT '',
     builder_api_key_enc text NOT NULL DEFAULT '',
+    vision_base_url text NOT NULL DEFAULT '',
+    vision_model text NOT NULL DEFAULT '',
+    vision_api_key_enc text NOT NULL DEFAULT '',
     image_base_url text NOT NULL DEFAULT '',
     image_model text NOT NULL DEFAULT '',
     image_api_key_enc text NOT NULL DEFAULT '',
     updated_at timestamptz NOT NULL DEFAULT now()
 );
+
+ALTER TABLE brick_it_auth.user_ai_settings ADD COLUMN IF NOT EXISTS vision_base_url text NOT NULL DEFAULT '';
+ALTER TABLE brick_it_auth.user_ai_settings ADD COLUMN IF NOT EXISTS vision_model text NOT NULL DEFAULT '';
+ALTER TABLE brick_it_auth.user_ai_settings ADD COLUMN IF NOT EXISTS vision_api_key_enc text NOT NULL DEFAULT '';

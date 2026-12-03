@@ -28,7 +28,7 @@ class ServiceError(Exception):
 class JobManager:
     def __init__(self, settings: Settings, *, mesh_store: PostgresMeshStore | None = None):
         self.settings = settings
-        meshes = mesh_store or PostgresMeshStore.for_url(settings.parts_database_url)
+        meshes = mesh_store or PostgresMeshStore.for_url(settings.parts_database_url, settings=settings)
         self.store = JobStore(settings.records_dir, mesh_store=meshes)
         self.tasks: dict[str, asyncio.Task] = {}
         self.task_owners: dict[str, str | None] = {}
@@ -61,17 +61,23 @@ class JobManager:
         worker_env: dict[str, str] | None = None,
         has_builder_key: bool | None = None,
         has_image_key: bool | None = None,
+        has_vision_key: bool | None = None,
     ) -> dict:
         effective = runtime_settings or self.settings
         if sum(not task.done() for task in self.tasks.values()) >= effective.max_active:
             raise ServiceError("BUSY", "本地已有生成任务，请等待完成或取消后重试。", 429)
-        capability = await asyncio.to_thread(
-            effective.capabilities_with_keys, has_builder_key=has_builder_key, has_image_key=has_image_key
-        )
+        cap_kwargs: dict[str, bool | None] = {
+            "has_builder_key": has_builder_key,
+            "has_image_key": has_image_key,
+        }
+        if has_vision_key is not None:
+            cap_kwargs["has_vision_key"] = has_vision_key
+        capability = await asyncio.to_thread(effective.capabilities_with_keys, **cap_kwargs)
         if not capability["available"]:
             raise ServiceError("GENERATION_UNAVAILABLE", capability["reason"], 503)
-        if request.image is None and not effective.image_model:
-            raise ServiceError("REFERENCE_MODEL_REQUIRED", "文字生成需要先配置多视角生图模型。", 422)
+        use_references = effective.reference_images_enabled and bool(effective.image_model)
+        if request.image is None and not use_references:
+            raise ServiceError("REFERENCE_MODEL_REQUIRED", "当前未启用多视角生图，请先上传参考图片再开始生成。", 422)
         try:
             image = await asyncio.to_thread(request.decode_image, effective.max_image_bytes) if request.image else None
         except ValueError as exc:
@@ -85,7 +91,7 @@ class JobManager:
         if image is not None:
             (path / "input.png").write_bytes(image)
         atomic_json(path / "request.json", request.model_dump(exclude={"image"}))
-        message = "任务已提交，正在准备多视角参考图。" if effective.image_model else "任务已提交，正在准备 BrickWright。"
+        message = "任务已提交，正在准备多视角参考图。" if use_references else "任务已提交，正在准备 BrickWright。"
         record = {"id": job_id, "status": "queued", "stage": "queued", "message": message,
                   "createdAt": now(), "updatedAt": now(),
                   "events": [{"stage": "queued", "message": message, "at": now()}]}
@@ -123,8 +129,9 @@ class JobManager:
                 process = await creation
                 raise
             self.processes[job_id] = process
-            stage = "referencing" if effective.image_model else "generating"
-            self.store.update(job_id, stage, "正在启动多视角参考图生成。" if effective.image_model else "正在启动照片分析和积木生成。")
+            use_references = effective.reference_images_enabled and bool(effective.image_model)
+            stage = "referencing" if use_references else "generating"
+            self.store.update(job_id, stage, "正在启动多视角参考图生成。" if use_references else "正在启动照片分析和积木生成。")
             await asyncio.wait_for(self._watch(job_id, process), timeout=effective.timeout)
             outcome_path = self.store.path(job_id) / "outcome.json"
             outcome = json.loads(outcome_path.read_text()) if outcome_path.is_file() else {}

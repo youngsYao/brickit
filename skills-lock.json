@@ -1,0 +1,14 @@
+{
+  "version": 2,
+  "skills": {
+    "huawei-cloud-publish-work-to-gallery": {
+      "source": "https://gitcode.com/Lingxi-HandsOn/gallery.git",
+      "sourceUrl": "https://gitcode.com/Lingxi-HandsOn/gallery.git",
+      "ref": "2d882aa62117e67b2876659365df64d72cc38aae",
+      "sourceType": "git",
+      "skillPath": "skills/huawei-cloud-publish-work-to-gallery/SKILL.md",
+      "computedHash": "ce2607a1ccefa4d913452766a504531ae706e354b6cc9a594569d1888c9b5f8a",
+      "installMode": "copy"
+    }
+  }
+}

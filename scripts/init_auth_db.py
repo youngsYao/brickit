@@ -8,13 +8,19 @@ from pathlib import Path
 import psycopg
 
 from server.config import ROOT, Settings
+from server.postgres import connect_rds
 
 MIGRATION_PATH = ROOT / "server" / "migrations" / "003_auth.sql"
 
 
-def apply_auth_migration(database_url: str) -> None:
+def apply_auth_migration(database_url: str, *, settings: Settings | None = None) -> None:
     sql = MIGRATION_PATH.read_text(encoding="utf-8")
-    with psycopg.connect(database_url) as conn:
+    with connect_rds(
+        database_url,
+        settings=settings,
+        statement_timeout_ms=60000,
+        error_label="BRICK_IT_AUTH_DATABASE_URL",
+    ) as conn:
         with conn.cursor() as cur:
             cur.execute(sql)
         conn.commit()
@@ -26,7 +32,7 @@ def main() -> int:
     if not database_url:
         print("Set BRICK_IT_AUTH_DATABASE_URL or BRICK_IT_PARTS_DATABASE_URL before running init_auth_db.", file=sys.stderr)
         return 1
-    apply_auth_migration(database_url)
+    apply_auth_migration(database_url, settings=settings)
     print("Initialized brick_it_auth schema successfully.")
     return 0
 

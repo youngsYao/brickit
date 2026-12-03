@@ -82,6 +82,43 @@ uv run python -m scripts.import_mesh_assets
 
 </details>
 
+<details>
+<summary>可选：对接华为云 RDS for PostgreSQL 与 ModelArts MaaS（路线 B 双模型）</summary>
+
+1. **华为云 RDS for PostgreSQL（支持公网 EIP + `ca.pem` SSL 直连调试）**：
+   - 在华为云 RDS 控制台下载 SSL 根证书（如 `ca.pem`）放到本地目录（例如 `./certs/ca.pem`）。
+   - 在 `.env` 中配置：
+     ```env
+     BRICK_IT_PARTS_BACKEND=postgres
+     BRICK_IT_AUTH_BACKEND=postgres
+     BRICK_IT_PARTS_DATABASE_URL=postgresql://<user>:<password>@<rds-eip>:5432/<dbname>
+     BRICK_IT_DB_SSLMODE=verify-ca
+     BRICK_IT_DB_SSLROOTCERT=./certs/ca.pem
+     ```
+   - 依次执行连通性自检与建表导入：
+     ```sh
+     uv run python scripts/check_huaweicloud.py
+     uv run python -m scripts.init_auth_db
+     uv run python -m scripts.import_parts_catalog
+     uv run python -m scripts.import_mesh_assets
+     ```
+   - 若使用最小权限业务账号运行 Web 服务，建议先用 RDS 管理员账号（`root`）执行一次初始化脚本（完成 `pg_trgm` 扩展与建表），运行期检测到表结构已就绪会自动跳过 DDL；连接池已内置 `check_connection` 与 TCP Keepalive，避免公网 EIP / NAT 空闲断连引发 `503`。
+
+2. **华为云 ModelArts Studio（MaaS）路线 B 双模型协同**：
+   - 默认关闭四视角预生图（`BRICK_IT_REFERENCE_IMAGES_ENABLED=false`），上传照片直接驱动建模。
+   - 在 `.env` 或右上角「AI 模型设置」中分别配置「积木建模」与「视觉模型」：
+     ```env
+     BRICKWRIGHT_GENERATION_MODEL=openai/DeepSeek-V3
+     OPENAI_API_BASE=https://api.modelarts-maas.com/openai/v1
+     OPENAI_API_KEY=<your_maas_api_key>
+     BRICK_IT_VISION_MODEL=openai/Qwen2.5-VL-72B-Instruct
+     BRICK_IT_VISION_API_BASE=https://api.modelarts-maas.com/openai/v1
+     BRICK_IT_REFERENCE_IMAGES_ENABLED=false
+     ```
+   - 若对接 MaaS `/v2` 或专属推理部署服务未开放 `/models` 接口，可在界面点击「手动输入」直接填写模型名称或推理服务 ID。运行 `uv run python scripts/check_huaweicloud.py --maas` 可快速探测连通性。
+
+</details>
+
 ## AI 配置与生成流程
 
 ### 配置两个生成环节
